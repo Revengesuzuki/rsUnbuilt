@@ -7,8 +7,8 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
-      macos:
-        description: Also run on macOS (costs ten times the minutes)
+      full:
+        description: Also macOS (ten times the minutes) and the exit codes of the action
         type: boolean
         default: false
 
@@ -56,7 +56,7 @@ jobs:
           expect: gcc,clang
 
   macos:
-    if: inputs.macos
+    if: inputs.full
     runs-on: macos-latest
     timeout-minutes: 10
     steps:
@@ -65,3 +65,37 @@ jobs:
           persist-credentials: false
       - run: cmake -S . -B build && cmake --build build --parallel
       - run: ctest --test-dir build --output-on-failure
+
+  # tests/demo has an option that is never built and does not compile
+  exit-codes:
+    needs: report
+    if: inputs.full
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: cmake -S tests/demo -B build-demo -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+      - uses: ./
+        with: { command: record, job: demo, build: build-demo, root: tests/demo }
+      - id: found
+        uses: ./
+        continue-on-error: true
+        with: { command: report, root: tests/demo, expect: 'gcc,clang,demo' }
+      - id: missing
+        uses: ./
+        continue-on-error: true
+        with: { command: report, root: tests/demo, expect: 'demo,never-ran' }
+      - id: try
+        uses: ./
+        continue-on-error: true
+        with: { command: try, root: tests/demo, build: build-demo }
+      - run: |
+          echo "found ${{ steps.found.outputs.exit-code }} ${{ steps.found.outcome }}"
+          echo "missing ${{ steps.missing.outputs.exit-code }} ${{ steps.missing.outcome }}"
+          echo "try ${{ steps.try.outputs.exit-code }} ${{ steps.try.outcome }}"
+          test "${{ steps.found.outputs.exit-code }}${{ steps.missing.outputs.exit-code }}${{ steps.try.outputs.exit-code }}" = 121
+          test "${{ steps.found.outcome }}" = failure
+          test "${{ steps.missing.outcome }}" = failure
+          test "${{ steps.try.outcome }}" = failure
