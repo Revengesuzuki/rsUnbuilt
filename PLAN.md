@@ -45,7 +45,9 @@ If another tool ships compiler-backed recording and merging before 10 January,
   listed, but they do not fail the run.
 - A guarded default (`#ifndef X`, `#define X 0`) marks an option even when one
   of the project's own config headers sets it.
-- An allow list entry needs a reason. A way to accept all present findings at
-  once is planned for the second step, large projects start with over 100.
+- An allow list entry needs a reason. The baseline does not: it is written by
+  the tool and is meant to shrink.
+- `try` changes one finding at a time with `-D` or `-U` and compiles with
+  `-fsyntax-only`. It never says that an option works, only that it compiles.
 - Bugs found in other projects are not written down in this repository before
   their maintainers know about them.

@@ -25,9 +25,9 @@ not entered, platform or compiler: 1
 1 option never built
 ```
 
-This is version 0.1.0, in development. There is no release yet.
+This is version 0.1.0, the first one. Expect rough edges.
 
-## Two commands
+## Three commands
 
 You need CMake 3.20 and a C++20 compiler. There are no other dependencies.
 
@@ -54,8 +54,42 @@ The exit code is 0 when nothing was found, 1 when an option is never built and
 preprocessed, a record is damaged, or the records belong to another commit.
 A run that ends with 2 prints what it has, but never calls it clean.
 
-`action.yml` wraps both commands and moves the records between jobs. This
+Then find out which of the options are already broken:
+
+    rsunbuilt try records/ --expect 12 -p build
+
+`try` adds `-DWITH_TRACE` to the commands that read the branch, compiles
+without writing any file and shows the errors that lie inside code no job
+builds:
+
+```
+DOES NOT COMPILE, errors inside code that no job builds: 1
+  WITH_TRACE  (-DWITH_TRACE, entered 1 of 1)
+    src/net.c:18: 'struct packet' has no member named 'size'
+1 option does not compile when switched on alone
+```
+
+It checks that the switch really leads into the branch. Where it does not, the
+option is listed as `NOT TRIED`. Options that ask for a header, a value or
+another option are listed apart. An error can also mean that the option needs a
+second macro, so read the line before you call it a bug. The exit code is 1
+when an option does not compile, and 2 when the project did not compile before
+anything was changed.
+
+`action.yml` wraps all three commands and moves the records between jobs. This
 repository uses it on itself, see [ci.yml](.github/workflows/ci.yml).
+
+## Starting with an old project
+
+One library we tried started with 230 options. Accept what is there and fail
+only on new ones:
+
+    rsunbuilt report records/ --expect 12 --write-baseline .rsunbuilt-baseline
+
+Commit the file. `report` finds it by itself, says how many old options are
+left and names those that are gone, so you can delete their lines. The file is
+not written from incomplete records. It holds option names, so a new branch of
+an old option is not reported.
 
 ## What counts as an option
 
@@ -102,7 +136,7 @@ always with a reason:
 | | |
 |---|---|
 | Linux with GCC or Clang | tested, GCC 13 and Clang 18 and the versions on GitHub's `ubuntu-latest` |
-| macOS | not tried yet |
+| macOS with Apple Clang | the tests pass on GitHub's `macos-latest`, no real project tried yet |
 | Windows | does not work, CMake stops with a message |
 | `cl.exe` and `clang-cl` | do not work, `record` ends with exit code 2 |
 
