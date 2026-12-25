@@ -31,16 +31,17 @@ jobs:
         run: |
           git clone --quiet --depth 1 "https://github.com/$REPOSITORY" "$RUNNER_TEMP/project"
           cd "$RUNNER_TEMP/project"
-          for arch in 'x86_64;arm64' x86_64 arm64; do
-            cmake -S . -B "rsu-$arch" "-DCMAKE_OSX_ARCHITECTURES=$arch" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON $OPTIONS > /dev/null
+          for name in both x86_64 arm64; do
+            archs="${name/both/x86_64;arm64}"
+            cmake -S . -B "rsu-$name" "-DCMAKE_OSX_ARCHITECTURES=$archs" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON $OPTIONS > /dev/null
+            cmake --build "rsu-$name" --parallel > /dev/null
           done
-          cmake --build 'rsu-x86_64;arm64' --parallel > /dev/null
       - name: One record for both, and one for each
         run: |
           cd "$RUNNER_TEMP/project"
           tool="$GITHUB_WORKSPACE/build/rsunbuilt"
           mkdir one two
-          time "$tool" record --job both -p 'rsu-x86_64;arm64' -o one/both.rsu.json
+          time "$tool" record --job both -p rsu-both -o one/both.rsu.json
           "$tool" record --job x86_64 -p rsu-x86_64 -o two/x86_64.rsu.json
           "$tool" record --job arm64 -p rsu-arm64 -o two/arm64.rsu.json
           "$tool" report one --json one.json || test $? = 1
@@ -63,6 +64,6 @@ jobs:
         run: |
           cd "$RUNNER_TEMP/project"
           code=0
-          time "$GITHUB_WORKSPACE/build/rsunbuilt" try one -p 'rsu-x86_64;arm64' || code=$?
+          time "$GITHUB_WORKSPACE/build/rsunbuilt" try one -p rsu-both || code=$?
           echo "exit code $code"
           test $code -lt 2
