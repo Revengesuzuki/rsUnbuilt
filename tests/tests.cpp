@@ -1,0 +1,300 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Revengesuzuki
+#include "classify.hpp"
+#include "compdb.hpp"
+#include "json.hpp"
+#include "process.hpp"
+#include "record.hpp"
+#include "scan.hpp"
+
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <stdexcept>
+#include <unistd.h>
+
+namespace fs = std::filesystem;
+
+static int failed = 0;
+#define CHECK(x) \
+    do { \
+        if (!(x)) { \
+            std::cerr << __FILE__ << ":" << __LINE__ << ": " #x "\n"; \
+            ++failed; \
+        } \
+    } while (0)
+
+// A throwaway folder with a project in it.
+struct Sandbox {
+    fs::path dir;
+    Sandbox()
+    {
+        std::string t = (fs::temp_directory_path() / "rsu-test-XXXXXX").string();
+        if (!mkdtemp(t.data()))
+            throw std::runtime_error("mkdtemp");
+        dir = fs::canonical(t);
+    }
+    ~Sandbox() { fs::remove_all(dir); }
+
+    void write(const std::string& name, const std::string& text) const
+    {
+        fs::create_directories((dir / name).parent_path());
+        std::ofstream(dir / name, std::ios::binary) << text;
+    }
+
+    void database(const std::string& build, const std::vector<std::string>& files, const std::string& flags, const std::string& compiler = CXX) const
+    {
+        std::string j = "[";
+        for (auto& f : files)
+            j += std::string(j.size() > 1 ? "," : "") + "{\"directory\": " + json_quote(dir.string()) + ", \"file\": " + json_quote(f)
+               + ", \"command\": " + json_quote(compiler + " -Wall -Wunused-macros -Werror " + flags + " -o " + f + ".o -c " + f) + "}";
+        write(build + "/compile_commands.json", j + "]");
+    }
+
+    struct Out {
+        int code;
+        std::string text;
+        bool has(const std::string& s) const { return text.find(s) != text.npos; }
+    };
+    Out run(std::vector<std::string> args) const
+    {
+        args.insert(args.begin(), TOOL);
+        Out o{};
+        auto r = run_process(args, dir.string(), [&](std::string_view s) { o.text += s; });
+        o.code = r.status;
+        o.text += r.errors;
+        return o;
+    }
+};
+
+static void test_json()
+{
+    Json j = Json::parse(R"({"a": [1, -2.5, true, null], "b": "x\"\\\u00e7\ud83d\ude00"})");
+    CHECK(j["a"].items.size() == 4);
+    CHECK(j["a"].items[1].number == -2.5);
+    CHECK(j["b"].str == "x\"\\\xc3\xa7\xf0\x9f\x98\x80");
+    CHECK(Json::parse(json_quote("a\"\\\n\x01")).str == "a\"\\\n\x01");
+    for (const char* bad : {"", "{", "[1,]", "{\"a\" 1}", "\"abc", "[1] x", "nul"}) {
+        bool threw = false;
+        try {
+            Json::parse(bad);
+        } catch (const std::exception&) {
+            threw = true;
+        }
+        CHECK(threw);
+    }
+}
+
+static void test_split()
+{
+    auto a = split_command(R"(g++ -DA=\"x\ y\" '-DB=1 2' "-DC=\"q\"" "" -c a.c)");
+    CHECK(a.size() == 7);
+    CHECK(a[1] == "-DA=\"x y\"");
+    CHECK(a[2] == "-DB=1 2");
+    CHECK(a[3] == "-DC=\"q\"");
+    CHECK(a[4].empty());
+}
+
+static void test_scan()
+{
+    Scan s = scan_source("#if A \\\n && B // note\n"
+                         "int a;\n"
+                         "#  ifdef C /* x\n y */\n"
+                         "#error no\n"
+                         "#  endif\n"
+                         "#elif D\n"
+                         "/* only\n"
+                         "a comment #if 0 */\n"
+                         "#else\n"
+                         "const char* t = \"#endif\"; char q = '\"';\n"
+                         "auto r = R\"x(\n#endif\n)x\";\n"
+                         "#define E 1\n"
+                         "#endif\n");
+    CHECK(s.branches.size() == 4);
+    CHECK(s.branches[0].cond == "A && B");
+    CHECK(s.branches[0].line == 1 && s.branches[0].body == 3 && s.branches[0].end == 7);
+    CHECK(s.branches[0].own == std::vector<int>{3});
+    CHECK(s.branches[1].parent == 0 && s.branches[1].own.empty()); // #error proves nothing
+    CHECK(s.branches[2].kind == "elif" && s.branches[2].own.empty());
+    CHECK(s.branches[3].kind == "else" && s.branches[3].chain == 1);
+    CHECK(s.branches[3].own.size() == 5);
+    CHECK(!s.branches[3].defines_only);
+
+    std::vector<bool> seen(20);
+    seen[3] = true;
+    mark_entered(s, seen);
+    CHECK(s.branches[0].entered && !s.branches[3].entered);
+
+    CHECK(source_hash("a\r\nb") == source_hash("a\nb"));
+    CHECK(source_hash("a") != source_hash("b"));
+    CHECK(identifiers("defined(A) && 0x20L < B_2 && A") == (std::vector<std::string>{"A", "B_2"}));
+    CHECK(scan_source("#line 5 \"x.y\"\n").line_directive == 1);
+    CHECK(scan_source("#endif\n#else\n#if A\n").branches.size() == 1); // broken input does not crash
+}
+
+static void test_commands()
+{
+    Sandbox b;
+    b.write("flags.rsp", "-DFROM_FILE -o keep.o");
+    b.write("db/compile_commands.json",
+            "[{\"directory\": \"..\", \"file\": \"a.c\", \"arguments\": [\"gcc\", \"@flags.rsp\", \"-MD\", \"-MF\", \"a.d\", \"-Wp,-MD,x.d\", \"-Wp,-DP\", \"-c\", \"a.c\"]},"
+            " {\"directory\": \"..\", \"file\": \"b.c\", \"command\": \"C:/x/CL.exe /c b.c\"},"
+            " {\"directory\": \"..\", \"file\": \"c.rc\", \"command\": \"windres c.rc\"}]");
+    auto c = load_commands((b.dir / "db").string() + "/compile_commands.json");
+    CHECK(c.size() == 3);
+    CHECK(c[0].args == (std::vector<std::string>{"gcc", "-DFROM_FILE", "-Wp,-DP", "a.c", "-E", "-fdirectives-only", "-dD", "-dI", "-w"}));
+    CHECK(!c[1].problem.empty());
+    CHECK(c[2].skip);
+}
+
+static void test_rule()
+{
+    Sandbox b;
+    b.write("CMakeLists.txt", "option(WITH_X \"x\" OFF)\n# option(OLD \"x\" OFF)\nadd_definitions(-DUSE_Y)\n");
+    b.write("a.c",
+            "#ifndef LEVEL\n#define LEVEL 0\n#endif\n"
+            "#ifndef WIDE\n# ifdef __x86_64__\n#  define WIDE 1\n# else\n#  define WIDE 0\n# endif\n#endif\n"
+            "#define FIXED 0\n"
+            "#if LEVEL\nint a1;\n#endif\n"            // 12
+            "#ifdef SWITCH\nint a2;\n#endif\n"        // 15
+            "#ifdef O_THING\nint a3 = O_THING;\n#endif\n" // 18, used as a value
+            "#if LIB_VERSION >= 3\nint a4;\n#endif\n" // 21, compared
+            "#ifdef HAVE_FOO\nint a5;\n#endif\n"      // 24
+            "#ifdef _WIN32\nint a6;\n#endif\n"        // 27
+            "#if FIXED\nint a7;\n#endif\n"            // 30
+            "#if !WIDE\nint a8;\n#endif\n"            // 33
+            "#ifdef WITH_X\nint a9;\n#endif\n"        // 36
+            "#ifndef USE_Y\nint b1;\n#endif\n"        // 39
+            "#if 0\nint b2;\n#endif\n"                // 42
+            "#ifdef __sun\n#ifdef INNER\nint b3;\n#endif\n#endif\n" // 45, 46
+            "#ifdef IN_DOXYGEN\nint b4;\n#endif\n");  // 50
+    Project p;
+    p.load(b.dir.string());
+    const Scan& s = p.sources.at("a.c");
+    auto at = [&](int line) {
+        for (size_t i = 0; i < s.branches.size(); ++i)
+            if (s.branches[i].line == line)
+                return p.judge(s, i, {}, {}, {});
+        throw std::runtime_error("no branch at line " + std::to_string(line));
+    };
+    CHECK(at(12).kind == Kind::Option && at(12).option == "LEVEL" && !at(12).off);
+    CHECK(at(15).kind == Kind::Option);
+    CHECK(at(18).kind == Kind::External);
+    CHECK(at(21).kind == Kind::External);
+    CHECK(at(24).kind == Kind::Probe);
+    CHECK(at(27).kind == Kind::Platform);
+    CHECK(at(30).kind == Kind::Derived);
+    CHECK(at(33).kind == Kind::Derived);
+    CHECK(at(36).kind == Kind::Option);
+    CHECK(at(39).kind == Kind::Option && at(39).off);
+    CHECK(at(42).kind == Kind::Constant);
+    CHECK(at(46).kind == Kind::Platform); // the empty outer #ifdef is the reason
+    CHECK(at(50).kind == Kind::Docs);
+    CHECK(p.declared("WITH_X") == "CMakeLists.txt:1");
+    CHECK(p.declared("OLD").empty());
+}
+
+static void test_run()
+{
+    Sandbox b;
+    b.write("src/a.cpp", "#include \"b.h\"\n#ifdef FAST\nint f = 1;\n#else\nint f = 2;\n#endif\n#ifdef TRACE\nint broken = nothing;\n#endif\n");
+    b.write("src/b.h", "#pragma once\n#ifdef __cplusplus\n#include <cstddef>\n#endif\n#ifdef FAST\n#include <cstddef>\n#endif\n");
+    b.database("one", {"src/a.cpp"}, "");
+    b.database("two", {"src/a.cpp"}, "-DFAST");
+
+    CHECK(b.run({"record", "-p", "one", "--job", "one", "-o", "r/one.rsu.json"}).code == 2); // no folder r
+    fs::create_directories(b.dir / "r");
+    CHECK(b.run({"record", "-p", "one", "--job", "one", "-o", "r/one.rsu.json"}).code == 0);
+    CHECK(!fs::exists(b.dir / "src/a.cpp.o"));
+
+    auto o = b.run({"report", "r"});
+    CHECK(o.code == 1);
+    CHECK(o.has("TRACE  1 branch, 1 line"));
+    CHECK(o.has("FAST  2 branches, 2 lines"));
+    CHECK(o.has("src/a.cpp:7"));
+
+    // the second job builds FAST, also the include that was read once before
+    CHECK(b.run({"record", "-p", "two", "--job", "two", "-o", "r/two.rsu.json"}).code == 0);
+    o = b.run({"report", "r", "--expect", "one,two", "--json", "out.json"});
+    CHECK(o.code == 1);
+    CHECK(!o.has("FAST"));
+    CHECK(o.has("1 option never built"));
+    std::string text;
+    CHECK(read_file((b.dir / "out.json").string(), text));
+    Json j = Json::parse(text);
+    CHECK(j["complete"].boolean && j["findings"].items.size() == 1 && j["findings"].items[0]["option"].str == "TRACE");
+
+    // allow list
+    b.write(".rsunbuilt-allow", "TRACE\n");
+    CHECK(b.run({"report", "r"}).code == 2); // no reason
+    b.write(".rsunbuilt-allow", "TRACE # needs a tracing kernel\nGONE # old\n");
+    o = b.run({"report", "r"});
+    CHECK(o.code == 0);
+    CHECK(o.has("allowed: TRACE (needs a tracing kernel)"));
+    CHECK(o.has("matches nothing: GONE"));
+    b.write(".rsunbuilt-allow", "path src/* # vendored\n");
+    CHECK(b.run({"report", "r"}).code == 0);
+
+    // nothing incomplete may look clean, the allow list still hides TRACE here
+    CHECK(b.run({"report", "r", "--expect", "3"}).code == 2);
+    CHECK(b.run({"report", "r", "--expect", "one,three"}).code == 2);
+    CHECK(b.run({"report", "r/one.rsu.json", "r/one.rsu.json"}).code == 2); // the same job twice
+    CHECK(b.run({"report", "missing.rsu.json"}).code == 2);
+    fs::create_directories(b.dir / "empty");
+    CHECK(b.run({"report", "empty"}).code == 2);
+
+    CHECK(read_file((b.dir / "r/two.rsu.json").string(), text));
+    b.write("r/two.rsu.json", text.substr(0, text.size() / 2));
+    o = b.run({"report", "r"});
+    CHECK(o.code == 2 && o.has("INCOMPLETE") && !o.has("no never-built option"));
+    b.write("r/two.rsu.json", text);
+    CHECK(b.run({"report", "r"}).code == 0);
+
+    b.write("src/b.h", "#pragma once\n");
+    o = b.run({"report", "r"});
+    CHECK(o.code == 2 && o.has("changed between"));
+
+    // commands that fail
+    b.write("src/c.cpp", "#include \"not-there.h\"\n");
+    b.database("bad", {"src/a.cpp", "src/c.cpp"}, "");
+    o = b.run({"record", "-p", "bad", "--job", "bad"});
+    CHECK(o.code == 2 && o.has("not-there.h"));
+    CHECK(b.run({"report", "bad.rsu.json"}).code == 2);
+    b.database("cl", {"src/a.cpp"}, "", "cl.exe");
+    CHECK(b.run({"record", "-p", "cl", "--job", "cl"}).code == 2);
+    b.database("none", {"src/a.cpp"}, "", "/no/such/compiler");
+    CHECK(b.run({"record", "-p", "none", "--job", "none"}).code == 2);
+    b.write("void/compile_commands.json", "[]");
+    CHECK(b.run({"record", "-p", "void", "--job", "void"}).code == 2);
+
+    // wrong use
+    CHECK(b.run({}).code == 2);
+    CHECK(b.run({"record", "-p", "one"}).code == 2);
+    CHECK(b.run({"report"}).code == 2);
+    CHECK(b.run({"report", "r", "--what"}).code == 2);
+}
+
+static void test_line_directive()
+{
+    Sandbox b;
+    b.write("p.cpp", "int a;\n#line 1 \"p.y\"\nint b;\n#ifdef TRACE\nint c;\n#endif\n");
+    b.database("one", {"p.cpp"}, "");
+    CHECK(b.run({"record", "-p", "one", "--job", "one"}).code == 0);
+    auto o = b.run({"report", "one.rsu.json"});
+    CHECK(o.code == 0);
+    CHECK(o.has("NOT CHECKED: 1 branch after a #line directive"));
+}
+
+int main()
+{
+    test_json();
+    test_split();
+    test_scan();
+    test_commands();
+    test_rule();
+    test_run();
+    test_line_directive();
+    if (failed)
+        std::cerr << failed << " checks failed\n";
+    return failed != 0;
+}
