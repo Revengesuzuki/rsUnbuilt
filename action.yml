@@ -4,23 +4,34 @@ author: Revengesuzuki
 
 inputs:
   command:
-    description: record in every build job, report in one job after them
+    description: record in every build job, then report or try in one job after them
     required: true
   job:
     description: "record: a name that no other job uses"
     default: ""
   build:
-    description: "record: folder with compile_commands.json"
+    description: "record, try: folder with compile_commands.json"
     default: build
+  root:
+    description: folder of the project inside the checkout
+    default: .
   records:
-    description: "report: folder with the downloaded records"
+    description: "report, try: folder for the downloaded records"
     default: rsunbuilt-records
   expect:
-    description: "report: number of jobs, or their names separated by commas"
+    description: "report, try: number of jobs, or their names separated by commas"
     default: ""
   allow:
-    description: "report: allow list, default .rsunbuilt-allow"
+    description: "report, try: allow list, default .rsunbuilt-allow"
     default: ""
+  baseline:
+    description: "report: accepted findings, default .rsunbuilt-baseline"
+    default: ""
+
+outputs:
+  exit-code:
+    description: 0 nothing found, 1 findings, 2 incomplete
+    value: ${{ steps.run.outputs.code }}
 
 runs:
   using: composite
@@ -37,9 +48,10 @@ runs:
       env:
         JOB: ${{ inputs.job }}
         BUILD: ${{ inputs.build }}
+        ROOT: ${{ inputs.root }}
       run: |
         mkdir -p rsunbuilt-records
-        "$RUNNER_TEMP/rsunbuilt/rsunbuilt" record --job "$JOB" -p "$BUILD" -o "rsunbuilt-records/$JOB.rsu.json"
+        "$RUNNER_TEMP/rsunbuilt/rsunbuilt" record --job "$JOB" -p "$BUILD" --root "$ROOT" -o "rsunbuilt-records/$JOB.rsu.json"
 
     # an incomplete record is uploaded too, so that report can say what is missing
     - name: Upload the record
@@ -50,33 +62,45 @@ runs:
         path: rsunbuilt-records/${{ inputs.job }}.rsu.json
 
     - name: Download the records
-      if: inputs.command == 'report'
+      if: inputs.command == 'report' || inputs.command == 'try'
       uses: actions/download-artifact@v8
       with:
         pattern: rsunbuilt-*
         path: ${{ inputs.records }}
         merge-multiple: true
 
-    - name: Report
-      if: inputs.command == 'report'
+    - name: Report or try
+      id: run
+      if: inputs.command == 'report' || inputs.command == 'try'
       shell: bash
       env:
+        COMMAND: ${{ inputs.command }}
         RECORDS: ${{ inputs.records }}
+        ROOT: ${{ inputs.root }}
+        BUILD: ${{ inputs.build }}
         EXPECT: ${{ inputs.expect }}
         ALLOW: ${{ inputs.allow }}
+        BASELINE: ${{ inputs.baseline }}
       run: |
-        args=("$RECORDS" --github)
+        args=("$COMMAND" "$RECORDS" --root "$ROOT")
         if [ -n "$EXPECT" ]; then args+=(--expect "$EXPECT"); fi
         if [ -n "$ALLOW" ]; then args+=(--allow "$ALLOW"); fi
+        if [ "$COMMAND" = report ]; then
+          args+=(--github)
+          if [ -n "$BASELINE" ]; then args+=(--baseline "$BASELINE"); fi
+        else
+          args+=(-p "$BUILD")
+        fi
         code=0
-        "$RUNNER_TEMP/rsunbuilt/rsunbuilt" report "${args[@]}" > "$RUNNER_TEMP/rsunbuilt.txt" || code=$?
+        "$RUNNER_TEMP/rsunbuilt/rsunbuilt" "${args[@]}" > "$RUNNER_TEMP/rsunbuilt.txt" 2>&1 || code=$?
+        echo "code=$code" >> "$GITHUB_OUTPUT"
         cat "$RUNNER_TEMP/rsunbuilt.txt"
         { echo '```'; grep -v '^::' "$RUNNER_TEMP/rsunbuilt.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
         exit $code
 
     - name: Unknown command
-      if: inputs.command != 'record' && inputs.command != 'report'
+      if: ${{ !contains(fromJSON('["record", "report", "try"]'), inputs.command) }}
       shell: bash
       run: |
-        echo "::error::command must be record or report"
+        echo "::error::command must be record, report or try"
         exit 2

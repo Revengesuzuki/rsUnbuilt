@@ -16,8 +16,9 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 find_package(Threads REQUIRED)
 
 add_library(rsu STATIC
-  src/classify.cpp src/compdb.cpp src/json.cpp src/process.cpp
-  src/record.cpp src/report.cpp src/scan.cpp)
+  src/analyse.cpp src/classify.cpp src/compdb.cpp src/json.cpp
+  src/preprocess.cpp src/process.cpp src/record.cpp src/report.cpp
+  src/scan.cpp src/try.cpp)
 target_include_directories(rsu PUBLIC src)
 target_compile_definitions(rsu PUBLIC RSU_VERSION="${PROJECT_VERSION}")
 target_compile_options(rsu PUBLIC -Wall -Wextra)
