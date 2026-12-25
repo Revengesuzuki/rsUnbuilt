@@ -2,7 +2,9 @@
 // Copyright (C) 2026 Revengesuzuki
 #include "classify.hpp"
 #include "compdb.hpp"
+#include "condition.hpp"
 #include "json.hpp"
+#include "names.hpp"
 #include "process.hpp"
 #include "record.hpp"
 #include "scan.hpp"
@@ -146,6 +148,24 @@ static void test_commands()
     CHECK(c[0].args == (std::vector<std::string>{"gcc", "-DFROM_FILE", "-Wp,-DP", "a.c"}));
     CHECK(!c[1].problem.empty());
     CHECK(c[2].skip);
+
+    // Apple builds for two processors in one command
+    b.write("fat/compile_commands.json",
+            "[{\"directory\": \"..\", \"file\": \"a.c\", \"command\": \"clang -arch x86_64 -DP -arch arm64 -c a.c\"},"
+            " {\"directory\": \"..\", \"file\": \"b.c\", \"command\": \"clang -arch arm64 -arch arm64 -c b.c\"}]");
+    c = load_commands((b.dir / "fat").string() + "/compile_commands.json");
+    CHECK(c.size() == 3);
+    CHECK(c[0].args == (std::vector<std::string>{"clang", "-arch", "x86_64", "-DP", "a.c"}));
+    CHECK(c[1].args == (std::vector<std::string>{"clang", "-arch", "arm64", "-DP", "a.c"}));
+#ifdef __APPLE__
+    b.write("two.cpp", "#ifdef __x86_64__\nint intel;\n#endif\n#ifdef __arm64__\nint arm;\n#endif\n"
+                       "#ifdef EXTRA\nint extra = missing;\n#endif\n");
+    b.database("two", {"two.cpp"}, "-arch x86_64 -arch arm64");
+    CHECK(b.run({"record", "-p", "two", "--job", "two"}).code == 0);
+    auto o = b.run({"report", "two.rsu.json", "--all"});
+    CHECK(o.code == 1 && o.has("EXTRA") && !o.has("__x86_64__") && !o.has("__arm64__"));
+    CHECK(b.run({"try", "two.rsu.json", "-p", "two"}).code == 1);
+#endif
 }
 
 static void test_rule()
@@ -296,6 +316,93 @@ static void test_baseline()
     CHECK(b.run({"report", "one.rsu.json", "--baseline", "not-there"}).code == 2);
 }
 
+// "A=1 B" for the settings of one way, "-B" for a macro that must not be there
+static std::string first_way(const std::string& cond, bool want = true)
+{
+    std::string out;
+    Ways w = solve(cond, want);
+    Settings s;
+    if (w.empty() || !settle(w[0], s))
+        return "none";
+    for (auto& [n, v] : s)
+        out += (out.empty() ? "" : " ") + (v ? n + "=" + std::to_string(*v) : "-" + n);
+    return out;
+}
+
+static void test_conditions()
+{
+    CHECK(first_way("defined(A) && !defined(B)") == "A=1 -B");
+    CHECK(first_way("defined A && B == 3") == "A=1 B=3");
+    CHECK(first_way("(LEVEL > 0x10) && LEVEL != 17") == "LEVEL=18");
+    CHECK(first_way("2 >= X && X && defined(X)") == "X=1");
+    CHECK(first_way("A || B", false) == "-A -B");
+    CHECK(first_way("!(A || defined(B))") == "-A -B");
+    CHECK(first_way("defined(A) && !A") == "A=0");
+    CHECK(first_way("A && !A") == "none");
+    CHECK(first_way("0 && A") == "none");
+    CHECK(first_way("A + B > 2") == "");
+    CHECK(first_way("__has_include(<x.h>) && A") == "A=1");
+    CHECK(first_way("(A ? 1 : 2) && B") == "B=1");
+    CHECK(first_way("A < -1") == "A=-2");
+    CHECK(solve("A || B || C", true).size() == 3);
+    CHECK(solve("", true).size() == 1);
+    CHECK(solve("((((", true).size() == 1);
+    CHECK(macro_state({{"A", "B"}, {"B", "(4u)"}}, "A").number == 4);
+    CHECK(!macro_state({{"A", "\"x\""}}, "A").number);
+    CHECK(!macro_state({}, "A").defined);
+
+    Missing m = missing_names("'T' {aka 'struct S'} has no member named 'm'; did you mean 'n'?");
+    CHECK(m.owner == "S" && m.names == std::vector<std::string>{"m"});
+    m = missing_names("no member named 'm' in 'struct S'");
+    CHECK(m.owner == "S" && m.names == std::vector<std::string>{"m"});
+    m = missing_names("use of undeclared identifier 'x'");
+    CHECK(m.owner.empty() && m.names == std::vector<std::string>{"x"});
+    CHECK(missing_names("expected ';' before 'x'").names.empty());
+}
+
+static void test_try_harder()
+{
+    Sandbox b;
+    b.write("config.h", "#ifndef CONFIG_H\n#define CONFIG_H\n"
+                        "#define SPEED 1 /* 1 to 3 */\n"
+                        "/* #undef old */\n#undef WITH_LOG\n#endif\n");
+    b.write("CMakeLists.txt", "set(SPEED 1 CACHE STRING x)\nset(BUFFER 1 CACHE STRING x)\noption(ALPHA x)\noption(BETA x)\n");
+    b.write("types.h", "#ifdef WITH_TREE\ntypedef struct { int left; } tree;\n#endif\n");
+    b.write("a.c", "#include \"config.h\"\n#include \"types.h\"\n"
+                   "#ifdef WITH_WALK\nint walk(tree *t) { return t->left; }\n#endif\n" // needs WITH_TREE
+                   "#if SPEED == 3\nint fast = missing_fast;\n#endif\n"                  // set in config.h
+                   "#ifdef WITH_LOG\nint log_level;\n#endif\n"                           // taken away in config.h
+                   "#ifdef BUFFER\nchar buffer[4] = { BUFFER \"\" };\n#endif\n"          // a value
+                   "#ifdef PID\nconst char *pid = PID_PATH;\n#endif\n"                    // nobody defines it
+                   "#if defined(ALPHA) && !defined(BETA)\nint alpha;\n#endif\n"
+                   "#ifdef STRICT\n#ifndef CHECKS\n#error \"STRICT needs CHECKS\"\n#endif\nint strict;\n#endif\n"
+                   "#ifdef EXPLORER\nDWORD window;\n#endif\n#ifdef _WIN32\nstatic DWORD other(void);\n#endif\n"
+                   "#ifdef CALLS\nint calls(void) { return not_declared(); }\n#endif\n"
+                   "int main(void) { return 0; }\n");
+    const std::string cc = std::string(CXX).find("clang") != std::string::npos ? "clang" : "gcc";
+    b.database("one", {"a.c"}, "-std=c99", cc);
+    CHECK(b.run({"record", "-p", "one", "--job", "one"}).code == 0);
+    auto o = b.run({"try", "one.rsu.json", "-p", "one"});
+    CHECK(o.code == 1);
+    CHECK(o.has("  WITH_WALK  (-DWITH_WALK with -DWITH_TREE, entered 1 of 1)"));
+    CHECK(o.has("  STRICT  (-DSTRICT with -DCHECKS, entered 1 of 1)"));
+    CHECK(o.has("  SPEED  (-DSPEED=3 in a copy of config.h:3, entered 1 of 1)\n    a.c:7: "));
+    CHECK(o.has("  WITH_LOG  (-DWITH_LOG in a copy of config.h:5, entered 1 of 1)"));
+    CHECK(o.has("  ALPHA + BETA off  (-DALPHA -UBETA, entered 1 of 1)"));
+    auto after = [&](const char* title, const char* what) {
+        const size_t t = o.text.find(title), w = o.text.find(what);
+        return t != o.text.npos && w != o.text.npos && t < w && o.text.find("\n", t) + 1 <= w && o.text.find(": ", o.text.find("\n", t)) != o.text.npos;
+    };
+    CHECK(after("uses a name that this project never defines", "  PID  (-DPID"));
+    CHECK(after("uses a name that this project never defines", "  CALLS  (-DCALLS"));
+    CHECK(after("asks for something else", "  BUFFER  (-DBUFFER"));
+    CHECK(after("written for another platform", "  EXPLORER  (-DEXPLORER"));
+
+    // the project was not touched and the copy is gone
+    std::string text;
+    CHECK(read_file((b.dir / "config.h").string(), text) && text.find("#define SPEED 1 /*") != text.npos);
+}
+
 static void test_try()
 {
     CompilerError e;
@@ -324,7 +431,7 @@ static void test_try()
     CHECK(o.has("LIMIT off  (-DLIMIT=0, entered 1 of 1)\n    a.cpp:12: "));
     CHECK(o.has("do not compile when switched on alone"));
     CHECK(o.has("asks for something else, a header, a value or an #error: 1\n  ASKS"));
-    CHECK(o.has("does not lead into the branch: 1\n  STUCK"));
+    CHECK(o.has("leads into the branch: 1\n  STUCK"));
     const size_t ok = o.text.find("\ncompiles: ");
     CHECK(ok != o.text.npos && o.text.find("  GOOD", ok) != o.text.npos && o.text.find("  BAD", ok) == o.text.npos);
     CHECK(o.text.find("  FAR", ok) == o.text.npos); // inside for gcc, in other code for clang
@@ -358,7 +465,9 @@ int main()
     test_rule();
     test_run();
     test_baseline();
+    test_conditions();
     test_try();
+    test_try_harder();
     test_line_directive();
     if (failed)
         std::cerr << failed << " checks failed\n";
