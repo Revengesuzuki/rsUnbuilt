@@ -54,6 +54,10 @@ If another tool ships compiler-backed recording and merging before 10 January,
 - A header that beats the command line is changed in a copy made of symbolic
   links, never in the project. Only headers, a source file that defines a macro
   uses it for itself.
+- A name that nobody defines is an alarm unless something says where it comes
+  from: the first word of the name in system headers, in an `#include` of a
+  library or in the option itself, or a comment that tells the user to define
+  it.
 - The release holds one program, static, for x86-64 Linux. `prebuilt.txt` ties
   it to the exact sources, so the action never runs an old one.
 - Bugs found in other projects are not written down in this repository before

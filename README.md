@@ -25,7 +25,7 @@ not entered, platform or compiler: 1
 1 option never built
 ```
 
-This is version 0.2.0. Expect rough edges.
+This is version 0.3.0. Expect rough edges.
 
 ## Three commands
 
@@ -90,21 +90,24 @@ If the code does not compile, `try` looks for the reason before it blames you:
 | `DOES NOT COMPILE, errors inside code ...` | nothing explained the error away |
 | `DOES NOT COMPILE, uses a name that this project never defines` | could be a bug, a header or a `-D` that you have to supply, or a library |
 | `needs a second option, compiles with both` | it found the option that guards what was missing |
-| `asks for something else` | a header, a value, a newer language standard, or your own `#error` |
-| `written for another platform or compiler` | uses a type or a member from somewhere else |
+| `asks for something else` | a header, a value, a newer language standard, your own `#error`, or a name that one of your comments tells the user to define |
+| `written for another platform, a compiler or a library` | uses a type, a member or a name from somewhere else |
 | `errors in other code` | the errors are outside the option's own code, or two files define the same thing |
 
 The exit code is 1 for the first two and 2 when the project did not compile
 before anything was changed.
 
-How often is it wrong? We ran it on 20 C and C++ projects that we had not
-looked at while writing the rules, with 365 never-built options, and read every
-alarm. Under the first heading there were 13 and all were real: the code uses
-something that the project has renamed, removed or never had. Under the second
-there were 11, and 4 of those were real. The other 7 were for FreeBSD, macOS or
-a library we did not have. Two rules were changed after a first run on these
-projects, so they are not a perfectly clean test. In that first run 2 more
-alarms under the first heading were wrong and one real one was missing.
+How often is it wrong? We ran it on 59 C and C++ projects that we had not
+looked at while writing the rules, with 918 never-built options, and read every
+alarm. Under the first heading there were 17, and 16 of them were real: the
+code uses something that the project has renamed, removed or never had. Under
+the second there were 11, and 9 of those were real. The other 2 needed a
+library that we did not have.
+
+That is the result after repairs, so it is not a clean test. The first run on 30
+of these projects gave 27 alarms, 8 of them wrong. With the rules changed, the
+first run on the other 29 gave 41, 30 of them wrong. 26 of those came from one
+generated file, and such files are now recognised.
 
 `action.yml` wraps all three commands and moves the records between jobs. On
 64-bit Intel Linux it downloads the program from the release and checks its
@@ -136,11 +139,12 @@ and never set. These are not options, and the report only counts them:
 * macros from a compiler, an operating system, a processor or a system header
 * results of configure checks such as `HAVE_POLL`
 * macros the source sets from other conditions
-* `#if 0`, and blocks that exist for a documentation tool
+* `#if 0`, its old spelling `#ifdef notdef`, and blocks that exist for a
+  documentation tool
 
 `--all` lists every one of them with its place, so you can check the sorting.
-It is a set of rules and it makes mistakes. In 20 C and C++ projects it named
-502 options. We read 60 of them, picked at random: 2 were clearly not options
+It is a set of rules and it makes mistakes. In 20 C and C++ projects version
+0.1.0 named 502 options. We read 60 of them, picked at random: 2 were clearly not options
 and 3 more were debatable. Most of the 20 were recorded with a single build, so
 the count says nothing about their CI.
 
@@ -169,7 +173,7 @@ always with a reason:
 | | |
 |---|---|
 | Linux with GCC or Clang | tested, GCC 13 and Clang 18 and the versions on GitHub's `ubuntu-latest` |
-| macOS with Apple Clang | the tests pass on GitHub's `macos-latest`, no real project tried yet |
+| macOS with Apple Clang | the tests pass on GitHub's `macos-latest`. Two real projects were built there for `x86_64` and `arm64` in one command, and the record was the same as from two separate builds |
 | Windows | does not work, CMake stops with a message |
 | `cl.exe` and `clang-cl` | do not work, `record` ends with exit code 2 |
 

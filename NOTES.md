@@ -12,29 +12,55 @@
 - `tests/tests.cpp` runs the program in throwaway folders. `tests/demo` is for
   the exit code job in CI.
 
-## What was measured, 25 December 2026
+## The mistake in 0.1.0 and 0.2.0
+
+GCC sometimes prints a line marker behind the spaces of an indented directive.
+The program did not see those, so all later lines of that file got wrong
+numbers until the next marker, and with them wrong branches. 42 of 53 projects
+were not touched by this. In the other 11, 84 options were reported that had
+been built, and 290 were missed. Records from those versions should be made
+again.
+
+## What was measured, 25 and 26 December 2026
 
 - Entered branches were checked with a second method: a marker pragma after
-  every directive in a copy of the source, then the normal preprocessor. On two
-  C libraries, 13 and 2 jobs, the two methods agreed on every branch that has
-  code of its own.
+  every directive in a copy of the source, then the normal preprocessor. Before
+  0.3.0 this was done on two C libraries that the mistake above does not touch.
+  Now also on seven projects that it does touch: 16,657 branches were
+  entered by both methods, and none by `record` alone. The 164 that only
+  the pragmas saw were looked at in five samples, they hold no code of their
+  own.
 - The rule for options was read by hand on 60 of 502 findings from 20 projects:
   2 wrong, 3 debatable. Before the rule used defaults and build files, 7 of 12
   findings in one library were wrong.
 - `record` took 2.2 s where the build took 24 s. `try` took 2 s for 7 options
   and 12 s for 230.
+- Two real projects on macOS, built with two `-arch` options in each command:
+  332 and 2,030 branches, 174 of the second only for one of the processors. The
+  record was the same as from two separate builds. The workflow
+  `project.yml` does this for any CMake project on GitHub.
 
-## What `try` was measured on, 25 December 2026
+## What `try` was measured on, 26 December 2026
 
-- 26 projects were used to write the rules: 1,879 options, most of them in two
-  projects. Another 20 projects with 365 options were kept back for the check.
-- On those 20, version 0.1.0 raised 42 alarms and could not try 35 options. Now
-  it raises 24 and cannot try 13. All 24 were read: 17 real, 7 not. The time
-  went from 143 s to about 155 s.
-- The 7 wrong ones all stand under "uses a name that this project never
-  defines". Six are kernel or macOS code whose option has an ordinary name.
-- The slowest project has 900 findings and takes 7 minutes on two cores, most of
-  it in the search for second options.
+- 53 projects were used to write the rules. 20 of them had been kept back for
+  0.2.0: it raised 24 alarms there, 7 of them wrong. Now there are 18 and one is
+  doubtful.
+- 59 more projects with 918 options were new. They were tried in two groups and
+  every alarm was read. The rules were changed after each group.
+
+  | | alarms | wrong |
+  |---|---|---|
+  | first 30, first run | 27 | 8 |
+  | other 29, first run | 41 | 30, of which 26 from one generated file |
+  | all 59, now | 28 | 3 |
+
+- 11 options that are known to be broken, in 9 projects, are kept as a check.
+  All 11 are still found.
+- Time on two cores, 0.2.0 and then 0.3.0: 9 min 36 s and 3 min 17 s for a
+  project with 519 options, 11 min 38 s and 8 min 45 s for the largest one. That
+  one has 1,183 options now, 163 more than the mistake above let through. For
+  the same 1,020 options the compiler is started 7,000 times, before it was
+  14,000.
 
 ## Things that surprised us
 
@@ -54,12 +80,20 @@
   most options that could not be tried.
 - A missing header stops the compiler, and then all errors are gone. That is no
   proof that a second option helped.
+- GCC looks for a similar name with every error. Thousands of errors in one
+  file took more than four minutes, so `try` stops the compiler after 100.
+- A header can be read by a hundred files and be nearly empty in most of them.
+  Which command `try` picks for it decides whether anything is found.
+- `fork` copies the page tables of a program that holds a whole project in
+  memory. `posix_spawn` does not.
+- Clang does not know `-fno-diagnostics-show-caret`. Run the tests with both.
 
 ## Next
 
-1. Try a real Apple project with two processors. So far only the tests do it.
-2. Options that are never entered because another option of the same chain wins
-   and is computed, 13 in the 20 projects.
+1. Options that are never entered because another option of the same chain wins
+   and is computed, 8 in the 20 projects.
+2. The time of `try` is now nearly all compiler time, one or two full compiles
+   for each option.
 3. From 21 January only checks and bug fixes. Last release 23 January 2027.
 
 ## Making a release
