@@ -171,7 +171,8 @@ static void test_commands()
 static void test_rule()
 {
     Sandbox b;
-    b.write("CMakeLists.txt", "option(WITH_X \"x\" OFF)\n# option(OLD \"x\" OFF)\nadd_definitions(-DUSE_Y)\n");
+    b.write("CMakeLists.txt", "option(WITH_X \"x\" OFF)\n# option(OLD \"x\" OFF)\nadd_definitions(-DUSE_Y)\n"
+                              "check_c_source_compiles(\"int main(void) { return f(\\\"x\\\"); }\" F_TAKES_TEXT)\nadd_definitions(-DMY_F_TAKES_TEXT)\n");
     b.write("a.c",
             "#ifndef LEVEL\n#define LEVEL 0\n#endif\n"
             "#ifndef WIDE\n# ifdef __x86_64__\n#  define WIDE 1\n# else\n#  define WIDE 0\n# endif\n#endif\n"
@@ -188,7 +189,11 @@ static void test_rule()
             "#ifndef USE_Y\nint b1;\n#endif\n"        // 39
             "#if 0\nint b2;\n#endif\n"                // 42
             "#ifdef __sun\n#ifdef INNER\nint b3;\n#endif\n#endif\n" // 45, 46
-            "#ifdef IN_DOXYGEN\nint b4;\n#endif\n");  // 50
+            "#ifdef IN_DOXYGEN\nint b4;\n#endif\n"   // 50
+            "#ifdef GET_NAMES\nint b5;\n#endif\n#ifdef LOUD\nint b6;\n#endif\n#undef LOUD\n" // 53, 56
+            "#ifdef notdef\nint b7;\n#endif\n" // 60
+            "#ifdef MY_F_TAKES_TEXT\nint b8;\n#endif\n"); // 63
+    b.write("table.inc", "#ifdef GET_NAMES\nint c;\n#endif\n#undef GET_NAMES\n");
     Project p;
     p.load(b.dir.string());
     const Scan& s = p.sources.at("a.c");
@@ -211,6 +216,10 @@ static void test_rule()
     CHECK(at(42).kind == Kind::Constant);
     CHECK(at(46).kind == Kind::Platform); // the empty outer #ifdef is the reason
     CHECK(at(50).kind == Kind::Docs);
+    CHECK(at(53).kind == Kind::Derived); // set right before the #include
+    CHECK(at(56).kind == Kind::Option);
+    CHECK(at(60).kind == Kind::Constant);
+    CHECK(at(63).kind == Kind::Probe);
     CHECK(p.declared("WITH_X") == "CMakeLists.txt:1");
     CHECK(p.declared("OLD").empty());
 }
@@ -293,6 +302,22 @@ static void test_run()
     CHECK(b.run({"record", "-p", "one"}).code == 2);
     CHECK(b.run({"report"}).code == 2);
     CHECK(b.run({"report", "r", "--what"}).code == 2);
+}
+
+// gcc prints a line marker behind the spaces of the directive that it follows
+static void test_indented()
+{
+    Sandbox b;
+    b.write("a.cpp", "#ifndef A\n  #ifdef B\n" + std::string(12, '\n') + "  int b;\n  #endif\n#endif\n#ifdef C\n#define D 1\n#endif\n"
+                     "#if __cplusplus\n#define E 1\n#endif\nint a;\n");
+    b.database("one", {"a.cpp"}, "");
+    b.database("two", {"a.cpp"}, "-DC");
+    CHECK(b.run({"record", "-p", "one", "--job", "one"}).code == 0);
+    auto o = b.run({"report", "one.rsu.json", "--all"});
+    CHECK(o.code == 1 && o.has("a.cpp:18  #ifdef C") && !o.has("__cplusplus"));
+    CHECK(b.run({"record", "-p", "two", "--job", "two"}).code == 0);
+    o = b.run({"report", "one.rsu.json", "two.rsu.json"});
+    CHECK(o.code == 0);
 }
 
 static void test_baseline()
@@ -464,6 +489,7 @@ int main()
     test_commands();
     test_rule();
     test_run();
+    test_indented();
     test_baseline();
     test_conditions();
     test_try();
