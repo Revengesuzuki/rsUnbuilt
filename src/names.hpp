@@ -5,7 +5,10 @@
 
 #include <map>
 #include <mutex>
+#include <set>
 #include <string>
+#include <string_view>
+#include <unordered_map>
 #include <vector>
 
 struct Site {
@@ -21,6 +24,10 @@ struct Missing {
 };
 Missing missing_names(const std::string& error);
 
+// The word that names with a common origin start with, in small letters: "ssl"
+// for SSL_read and sslContext. Empty for a single word and for words like "get".
+std::string family(std::string_view name);
+
 // Looks names up in the text of the project. Safe to use from several threads.
 class Names {
 public:
@@ -34,6 +41,13 @@ public:
     const std::vector<Site>& includes(const std::string& file);
     // no definition here, and other platforms use it or its spelling is reserved for a compiler
     bool foreign(const std::string& name);
+    // a comment that tells the user to define the name, line 0 if there is none
+    const Site& documented(const std::string& name);
+    // how many names of this family the project defines, and how many it only uses for other platforms
+    int family_size(const std::string& family);
+    int foreign_family_size(const std::string& family);
+    // is there an #include for a file of that name which the project does not have
+    bool library(const std::string& word);
 
     // innermost branch around a line, -1 for none
     static int branch_at(const Scan& s, int line);
@@ -43,12 +57,23 @@ private:
         std::vector<Site> definitions;
         bool foreign = false;
     };
+    struct Found {
+        std::vector<std::pair<int, int>> lines; // file and line of what looks like a definition
+        bool elsewhere = false;                 // used in a branch for another platform
+    };
     const Entry& look_up(const std::string& name);
+    void read_all();
 
     const Analysis& a_;
     std::mutex lock_;
     std::map<std::string, Entry> known_;
-    std::once_flag read_includes_, read_defines_;
+    std::map<std::string, Site> documented_;
+    std::vector<std::pair<const std::string*, const Scan*>> files_;
+    std::unordered_map<std::string_view, Found> all_; // the names point into the lines of the scans
+    std::unordered_map<std::string, std::pair<int, int>> families_;
+    std::once_flag read_names_, read_includes_, read_defines_;
     std::map<std::string, std::vector<Site>> defines_;
     std::map<std::string, std::vector<Site>> includes_;
+    std::set<std::string> libraries_; // words in the names of included files from elsewhere
+    void read_includes();
 };

@@ -16,6 +16,7 @@ struct Preprocessed {
     std::map<std::string, Lines> files;          // project files, relative to root
     std::unordered_map<std::string, int> macros; // name to Origin bits
     std::string problem;                         // empty if the compiler was happy
+    size_t lines = 0;                            // that the compiler printed
 
     // only when asked for
     struct Definition {

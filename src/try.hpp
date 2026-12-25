@@ -19,5 +19,6 @@ struct CompilerError {
     int line = 0;
     std::string text;
     std::string earlier; // file of the first definition, when the error is about a second one
+    bool value = false;  // the text of a macro from the command line is what does not fit
 };
 bool parse_error(const std::string& line, CompilerError& e);

@@ -8,8 +8,11 @@
 #include <fcntl.h>
 #include <mutex>
 #include <poll.h>
+#include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+extern char** environ;
 
 ProcessResult run_process(const std::vector<std::string>& args, const std::string& dir,
                           const std::function<void(std::string_view)>& out)
@@ -22,6 +25,9 @@ ProcessResult run_process(const std::vector<std::string>& args, const std::strin
 
     int po[2], pe[2];
     pid_t pid;
+    int failed = 0;
+    // a relative path counts from dir
+    const std::string program = args[0].find('/') != args[0].npos && args[0][0] != '/' ? dir + "/" + args[0] : args[0];
     {
         // a pipe must not leak into a child that another thread starts
         static std::mutex m;
@@ -38,26 +44,28 @@ ProcessResult run_process(const std::vector<std::string>& args, const std::strin
         }
         for (int fd : {po[0], po[1], pe[0], pe[1]})
             fcntl(fd, F_SETFD, FD_CLOEXEC);
-        pid = fork();
-    }
-    if (pid == 0) {
-        sigset_t none; // the parent may wait for signals in a thread of its own
+        posix_spawn_file_actions_t files;
+        posix_spawn_file_actions_init(&files);
+        posix_spawn_file_actions_addopen(&files, 0, "/dev/null", O_RDONLY, 0);
+        posix_spawn_file_actions_adddup2(&files, po[1], 1);
+        posix_spawn_file_actions_adddup2(&files, pe[1], 2);
+        posix_spawn_file_actions_addchdir_np(&files, dir.c_str());
+        posix_spawnattr_t how;
+        posix_spawnattr_init(&how);
+        sigset_t none; // this process may wait for signals in a thread of its own
         sigemptyset(&none);
-        sigprocmask(SIG_SETMASK, &none, nullptr);
-        int null = open("/dev/null", O_RDONLY);
-        dup2(null, 0);
-        dup2(po[1], 1);
-        dup2(pe[1], 2);
-        if (chdir(dir.c_str()) == 0)
-            execvp(argv[0], argv.data());
-        const char* e = std::strerror(errno);
-        [[maybe_unused]] ssize_t n = write(2, e, std::strlen(e));
-        _exit(127);
+        posix_spawnattr_setsigmask(&how, &none);
+        posix_spawnattr_setflags(&how, POSIX_SPAWN_SETSIGMASK);
+        // a fork would copy the page tables of all that was read
+        failed = posix_spawnp(&pid, program.c_str(), &files, &how, argv.data(), environ);
+        posix_spawnattr_destroy(&how);
+        posix_spawn_file_actions_destroy(&files);
     }
     close(po[1]);
     close(pe[1]);
-    if (pid < 0) {
-        r.errors = std::strerror(errno);
+    if (failed) {
+        r.status = 127;
+        r.errors = std::strerror(failed);
         close(po[0]);
         close(pe[0]);
         return r;

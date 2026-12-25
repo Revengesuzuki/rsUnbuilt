@@ -30,6 +30,7 @@ public:
     std::unordered_map<std::string, int> macros;
     std::map<std::string, Preprocessed::Definition> definitions;
     int markers = 0;
+    size_t lines = 0;
 
     void feed(std::string_view s)
     {
@@ -74,6 +75,8 @@ private:
     // # 12 "path" 2 3
     bool marker(std::string_view l)
     {
+        // gcc leaves the indentation of a skipped directive in front of it
+        l.remove_prefix(std::min(l.find_first_not_of(" \t"), l.size()));
         if (l.size() < 5 || l[0] != '#' || l[1] != ' ' || l[2] < '0' || l[2] > '9')
             return false;
         size_t i = 2, n = 0;
@@ -121,7 +124,7 @@ private:
 
     void line(std::string_view l)
     {
-        if (!l.empty() && l[0] == '#' && marker(l))
+        if (marker(l))
             return;
         size_t i = 0;
         while (i < l.size() && (l[i] == ' ' || l[i] == '\t' || l[i] == '\r'))
@@ -151,6 +154,7 @@ private:
             }
         }
         ++n_;
+        ++lines;
     }
 };
 
@@ -189,6 +193,7 @@ Preprocessed preprocess(const Command& c, const std::string& root, const std::st
         r.problem = first_error(p.errors);
     else if (reader.markers == 0)
         r.problem = "the compiler printed no line markers";
+    r.lines = reader.lines;
     r.files = std::move(reader.files);
     r.macros = std::move(reader.macros);
     r.definitions = std::move(reader.definitions);

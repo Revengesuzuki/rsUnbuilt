@@ -73,6 +73,14 @@ bool platform_name(const std::string& m)
 }
 
 // OPENSSL_IS_BORINGSSL gives OPENSSL. Empty for prefixes that say nothing.
+// #ifdef notdef is an old way to write #if 0
+bool means_never(const std::string& m)
+{
+    static const std::set<std::string> names = {"notdef", "notyet", "notused", "not_used", "never", "deadcode", "dead_code", "comment", "comment_only"};
+    const std::string l = lower(m);
+    return names.count(l) || l.ends_with("_comment");
+}
+
 std::string library_prefix(const std::string& m)
 {
     static const std::set<std::string> common = {"NO", "USE", "WITH", "WITHOUT", "ENABLE", "DISABLE", "DEBUG", "BUILD", "MAX", "MIN", "TEST"};
@@ -195,6 +203,22 @@ void Project::read_build_file(const std::string& rel, const std::string& text)
             --i;
             continue;
         }
+        if (starts(call, "check_")) { // check_c_source_compiles("int main(void) {}" NAME)
+            std::string last;
+            size_t k = p + 1;
+            for (int depth = 1; k < text.size() && depth > 0; ++k) {
+                if (text[k] == '"')
+                    while (++k < text.size() && text[k] != '"')
+                        k += text[k] == '\\';
+                else if (is_word(text[k]))
+                    last = word_at(k), k += last.size() - 1;
+                else
+                    depth += text[k] == '(' ? 1 : text[k] == ')' ? -1 : 0;
+            }
+            results_.insert(last);
+            i = std::min(k, text.size()) - 1;
+            continue;
+        }
         size_t close = text.find(')', p);
         std::string body = text.substr(p + 1, close == text.npos ? text.npos : close - p - 1);
         auto ids = identifiers(body);
@@ -251,6 +275,10 @@ void Project::load(const std::string& root)
         for (size_t k = 0; k < s.branches.size(); ++k)
             for (int l = s.branches[k].body; l <= s.branches[k].end; ++l)
                 owner[size_t(l)] = int(k);
+        std::map<std::string, int> asked; // name to the first line that wants it
+        for (const Branch& b : s.branches)
+            if (const auto ids = identifiers(b.cond); ids.size() == 1 && !negated(b))
+                asked.emplace(ids[0], b.line);
         for (size_t i = 0; i < s.lines.size(); ++i) {
             std::string_view rest;
             std::string_view d = directive(s.lines[i], &rest);
@@ -260,6 +288,10 @@ void Project::load(const std::string& root)
                         in_code_.insert(w);
                 continue;
             }
+            if (d == "undef" && rel.ends_with(".inc"))
+                if (auto ids = identifiers(rest); !ids.empty())
+                    if (auto x = asked.find(ids[0]); x != asked.end() && x->second <= int(i))
+                        parts_.insert(ids[0]);
             if (d != "define")
                 continue;
             size_t n = 0;
@@ -325,12 +357,17 @@ Kind Project::macro_kind(const std::string& m, const std::map<std::string, int>&
     const int from = o == origins.end() ? 0 : o->second;
     if (contains(lower(m), "doxygen"))
         return Kind::Docs;
+    if (means_never(m) && !from && !offered_.count(m) && !defaults_.count(m) && !fixed_.count(m))
+        return Kind::Constant;
     if (platform_name(m) || (from & FromCompiler))
         return Kind::Platform;
     if (from & FromOutside)
         return Kind::External;
     if (asked_.count(m))
         return Kind::Option;
+    // FOO_TAKES_2ARGS is often handed on as PROJECT_FOO_TAKES_2ARGS
+    if (results_.count(m) || (offered_.count(m) && results_.count(m.substr(m.find('_') + 1))))
+        return Kind::Probe;
     if (offered_.count(m) && !probe_name(m))
         return Kind::Option;
     if (probe_name(m) || configured_.count(m))
@@ -338,7 +375,7 @@ Kind Project::macro_kind(const std::string& m, const std::map<std::string, int>&
     // a guarded default means "override me", even if one config header does
     if (defaults_.count(m))
         return Kind::Option;
-    if (fixed_.count(m))
+    if (fixed_.count(m) || parts_.count(m))
         return Kind::Derived;
     // Nobody in the project defines it. Its value is used, so it is a constant
     // or a hook from somewhere else. A name that is only tested is a switch.
@@ -392,7 +429,7 @@ Project::Verdict Project::judge(const Scan& s, size_t index, const std::map<std:
     std::vector<std::string> names;
     int worst = -1;
     // the first reason in this order wins
-    static const Kind order[] = {Kind::Docs, Kind::Platform, Kind::Probe, Kind::External, Kind::Derived, Kind::Option};
+    static const Kind order[] = {Kind::Constant, Kind::Docs, Kind::Platform, Kind::Probe, Kind::External, Kind::Derived, Kind::Option};
     for (const Branch* t : tests)
         for (auto& w : identifiers(t->cond)) {
             Kind k = macro_kind(w, origins, compares(t->cond));

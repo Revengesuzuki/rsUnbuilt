@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Revengesuzuki
 #include "names.hpp"
+#include "preprocess.hpp"
 
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
 #include <set>
 #include <string_view>
+#include <utility>
 
 namespace fs = std::filesystem;
 
@@ -38,12 +40,34 @@ Missing missing_names(const std::string& error)
             m.owner = gcc ? quoted[quoted.size() - 2] : quoted[1];
         }
     } else if (says("undeclared") || says("unknown type name") || says("not declared") || says("does not name a type") || says("is not a member of")
-               || says("implicit declaration") || says("incomplete type") || says("must use") || says("incomplete typedef") || says("incomplete element type")) {
+               || says("implicit declaration") || says("incomplete type") || says("undefined type") || says("incomplete definition of type") || says("must use") || says("incomplete typedef") || says("incomplete element type")) {
         m.names = quoted;
         if (says("is not a member of") && !quoted.empty())
             m.names = {quoted.front()};
     }
     return m;
+}
+
+std::string family(std::string_view n)
+{
+    while (!n.empty() && n[0] == '_')
+        n.remove_prefix(1);
+    auto upper = [&](size_t i) { return i < n.size() && std::isupper(static_cast<unsigned char>(n[i])); };
+    auto lower = [&](size_t i) { return i < n.size() && std::islower(static_cast<unsigned char>(n[i])); };
+    size_t e = 1;
+    while (e < n.size() && n[e] != '_' && !(upper(e) && (lower(e - 1) || lower(e + 1))))
+        ++e;
+    if (e < 2 || e + 1 >= n.size())
+        return {};
+    std::string w(n.substr(0, e));
+    std::transform(w.begin(), w.end(), w.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+    static const std::set<std::string> everywhere = {
+        "add", "alloc", "buf", "buffer", "check", "clear", "close", "config", "copy", "create", "current", "data", "debug", "default", "del", "delete",
+        "destroy", "disable", "do", "dump", "enable", "err", "error", "file", "find", "first", "flag", "flags", "free", "get", "has", "have", "in", "init",
+        "is", "last", "len", "list", "log", "make", "max", "mem", "min", "my", "need", "new", "next", "no", "num", "old", "on", "open", "out", "prev",
+        "print", "ptr", "put", "read", "release", "remove", "reset", "run", "set", "size", "start", "stop", "str", "string", "sys", "test", "tmp", "to",
+        "total", "trace", "update", "use", "user", "with", "write"};
+    return everywhere.count(w) ? std::string() : w;
 }
 
 int Names::branch_at(const Scan& s, int line)
@@ -61,7 +85,7 @@ namespace {
 bool reserved(const std::string& n) { return !n.empty() && n[0] == '_'; }
 
 // depth: parentheses that are open at the start of the line
-bool looks_like_definition(const std::string& l, size_t at, const std::string& name, int depth)
+bool looks_like_definition(const std::string& l, size_t at, std::string_view name, int depth)
 {
     std::string_view rest;
     if (std::string_view d = directive(l, &rest); !d.empty())
@@ -104,50 +128,141 @@ bool looks_like_definition(const std::string& l, size_t at, const std::string& n
 
 } // namespace
 
+// One pass over the text of the project, for every name in it.
+void Names::read_all()
+{
+    for (auto& [f, s] : a_.project.sources)
+        files_.push_back({&f, &s});
+    std::vector<std::unordered_map<std::string_view, Found>> parts(files_.size());
+    parallel(files_.size(), 0, [&](size_t k) {
+        const Scan& s = *files_[k].second;
+        auto& part = parts[k];
+        // is a line in a branch that was not entered and asks for a platform
+        std::vector<char> foreign(s.branches.size());
+        std::vector<int> owner(s.lines.size() + 2, -1);
+        for (size_t b = 0; b < s.branches.size(); ++b) { // children come later
+            const Branch& x = s.branches[b];
+            foreign[b] = x.parent >= 0 && foreign[size_t(x.parent)];
+            if (!x.entered && !foreign[b])
+                for (auto& m : identifiers(x.cond))
+                    foreign[b] |= a_.project.macro_kind(m, a_.origins, false) == Kind::Platform;
+            for (int l = x.body; l <= x.end && size_t(l) < owner.size(); ++l)
+                owner[size_t(l)] = int(b);
+        }
+        int depth = 0;
+        for (size_t i = 0; i < s.lines.size(); ++i) {
+            const std::string& l = s.lines[i];
+            const bool code = directive(l).empty();
+            if (code && !l.empty() && !std::isspace(static_cast<unsigned char>(l[0])) && l[0] != ')')
+                depth = 0; // a new declaration, whatever an #if did to the count
+            const int b = owner[i + 1];
+            for (size_t at = 0; at < l.size();) {
+                if (!is_word(l[at])) {
+                    ++at;
+                    continue;
+                }
+                size_t e = at;
+                while (e < l.size() && is_word(l[e]))
+                    ++e;
+                if (!std::isdigit(static_cast<unsigned char>(l[at]))) {
+                    const std::string_view name(l.data() + at, e - at);
+                    Found& found = part[name];
+                    found.elsewhere |= b >= 0 && foreign[size_t(b)];
+                    const int line = int(i) + 1;
+                    if ((found.lines.empty() || found.lines.back().second != line) && looks_like_definition(l, at, name, depth))
+                        found.lines.push_back({int(k), line});
+                }
+                at = e;
+            }
+            if (code)
+                for (char c : l)
+                    depth += c == '(' ? 1 : c == ')' ? -1 : 0;
+        }
+    });
+    for (auto& part : parts) {
+        for (auto& [name, x] : part) {
+            Found& all = all_[name];
+            all.elsewhere |= x.elsewhere;
+            all.lines.insert(all.lines.end(), x.lines.begin(), x.lines.end());
+        }
+        part.clear();
+    }
+    for (auto& [name, x] : all_)
+        if (!x.lines.empty() || x.elsewhere)
+            if (const std::string f = family(name); !f.empty())
+                ++(x.lines.empty() ? families_[f].second : families_[f].first);
+}
+
+int Names::family_size(const std::string& f)
+{
+    std::call_once(read_names_, [&] { read_all(); });
+    auto it = families_.find(f);
+    return it == families_.end() ? 0 : it->second.first;
+}
+
+int Names::foreign_family_size(const std::string& f)
+{
+    std::call_once(read_names_, [&] { read_all(); });
+    auto it = families_.find(f);
+    return it == families_.end() ? 0 : it->second.second;
+}
+
 const Names::Entry& Names::look_up(const std::string& name)
 {
-    {
-        std::lock_guard l(lock_);
-        if (auto it = known_.find(name); it != known_.end())
-            return it->second;
-    }
-    Entry e;
-    bool elsewhere = false;
-    if (!name.empty() && std::all_of(name.begin(), name.end(), is_word))
-        for (auto& [f, s] : a_.project.sources) {
-            int depth = 0;
-            for (size_t i = 0; i < s.lines.size(); ++i) {
-                const std::string& l = s.lines[i];
-                const bool code = directive(l).empty();
-                if (code && !l.empty() && !std::isspace(static_cast<unsigned char>(l[0])) && l[0] != ')')
-                    depth = 0; // a new declaration, whatever an #if did to the count
-                bool used = false;
-                for (size_t at = l.find(name); at != l.npos; at = l.find(name, at + 1)) {
-                    if ((at > 0 && is_word(l[at - 1])) || (at + name.size() < l.size() && is_word(l[at + name.size()])))
-                        continue;
-                    used = true;
-                    if (looks_like_definition(l, at, name, depth)) {
-                        e.definitions.push_back({f, int(i) + 1});
-                        break;
-                    }
-                }
-                if (code)
-                    for (char c : l)
-                        depth += c == '(' ? 1 : c == ')' ? -1 : 0;
-                if (used && !elsewhere)
-                    for (int b = branch_at(s, int(i) + 1); b >= 0 && !elsewhere; b = s.branches[size_t(b)].parent)
-                        if (!s.branches[size_t(b)].entered)
-                            for (auto& m : identifiers(s.branches[size_t(b)].cond))
-                                elsewhere |= a_.project.macro_kind(m, a_.origins, false) == Kind::Platform;
-            }
-        }
-    e.foreign = e.definitions.empty() && (elsewhere || reserved(name));
+    std::call_once(read_names_, [&] { read_all(); });
     std::lock_guard l(lock_);
-    return known_.emplace(name, std::move(e)).first->second;
+    auto [it, fresh] = known_.try_emplace(name);
+    Entry& e = it->second;
+    if (!fresh)
+        return e;
+    bool elsewhere = false;
+    if (auto x = all_.find(name); x != all_.end()) {
+        for (auto& [file, line] : x->second.lines)
+            e.definitions.push_back({*files_[size_t(file)].first, line});
+        elsewhere = x->second.elsewhere;
+    }
+    e.foreign = e.definitions.empty() && (elsewhere || reserved(name));
+    return e;
 }
 
 const std::vector<Site>& Names::definitions(const std::string& name) { return look_up(name).definitions; }
 bool Names::foreign(const std::string& name) { return look_up(name).foreign; }
+
+const Site& Names::documented(const std::string& name)
+{
+    {
+        std::lock_guard l(lock_);
+        if (auto it = documented_.find(name); it != documented_.end())
+            return it->second;
+    }
+    Site found;
+    for (auto& [f, s] : a_.project.sources) {
+        std::string text;
+        if (found.line || name.find('_') == name.npos || !read_file(a_.root + "/" + f, text)) // a word like "reply" is in many comments
+            continue;
+        size_t b = 0;
+        int line = 1;
+        for (size_t at = text.find(name); at != text.npos && !found.line; at = text.find(name, at + 1)) {
+            for (size_t e; (e = text.find('\n', b)) < at; ++line)
+                b = e + 1;
+            const size_t end = at + name.size();
+            const bool whole = (at == 0 || !is_word(text[at - 1])) && (end >= text.size() || !is_word(text[end]));
+            const std::string_view code = size_t(line) <= s.lines.size() ? std::string_view(s.lines[size_t(line) - 1]) : std::string_view();
+            if (!whole || code.find_first_not_of(" \t\r") != code.npos)
+                continue; // not a comment
+            std::string l = text.substr(b, std::min(text.find('\n', at), text.size()) - b);
+            const size_t star = l.find_first_not_of(" \t"), last = l.find_last_not_of(" \t\r");
+            const bool prototype = l[star] == '*' && l[last] == ';' && end < text.size() && text[end] == '(';
+            // "define two locks, taken by A(n) and" may go on in the next line
+            const size_t before = b > 1 && size_t(line) > 1 && directive(s.lines[size_t(line) - 2]).empty() ? text.rfind('\n', b - 2) : text.npos;
+            const bool above = before != text.npos && text.substr(before, b - before).find("define") != text.npos;
+            if (prototype || above || l.find("define") != l.npos)
+                found = {f, line};
+        }
+    }
+    std::lock_guard l(lock_);
+    return documented_.emplace(name, found).first->second;
+}
 
 const std::vector<Site>& Names::defines(const std::string& macro)
 {
@@ -168,27 +283,50 @@ const std::vector<Site>& Names::defines(const std::string& macro)
     return it == defines_.end() ? none : it->second;
 }
 
+void Names::read_includes()
+{
+    std::set<std::string> ours;
+    for (auto& [f, s] : a_.project.sources)
+        ours.insert(fs::path(f).filename().string());
+    for (auto& [f, s] : a_.project.sources) {
+        std::string text;
+        if (!read_file(a_.root + "/" + f, text))
+            continue;
+        size_t b = 0;
+        for (size_t i = 0; i < s.lines.size() && b <= text.size(); ++i) {
+            const size_t e = std::min(text.find('\n', b), text.size());
+            if (directive(s.lines[i]) == "include") { // the scan has no string contents
+                const std::string l = text.substr(b, e - b);
+                const size_t q = l.find_first_of("\"<", l.find("include"));
+                const size_t z = q == l.npos ? q : l.find_first_of("\">", q + 1);
+                if (z != l.npos) {
+                    const fs::path path = l.substr(q + 1, z - q - 1);
+                    const std::string name = path.filename().string();
+                    includes_[name].push_back({f, int(i) + 1});
+                    if (!ours.count(name)) {
+                        std::string word;
+                        for (char c : path.string() + "/")
+                            if (std::isalnum(static_cast<unsigned char>(c)))
+                                word += char(std::tolower(static_cast<unsigned char>(c)));
+                            else
+                                libraries_.insert(std::exchange(word, {}));
+                    }
+                }
+            }
+            b = e + 1;
+        }
+    }
+}
+
+bool Names::library(const std::string& word)
+{
+    std::call_once(read_includes_, [&] { read_includes(); });
+    return libraries_.count(word) != 0;
+}
+
 const std::vector<Site>& Names::includes(const std::string& file)
 {
-    std::call_once(read_includes_, [&] {
-        for (auto& [f, s] : a_.project.sources) {
-            std::string text;
-            if (!read_file(a_.root + "/" + f, text))
-                continue;
-            size_t b = 0;
-            for (size_t i = 0; i < s.lines.size() && b <= text.size(); ++i) {
-                const size_t e = std::min(text.find('\n', b), text.size());
-                if (directive(s.lines[i]) == "include") { // the scan has no string contents
-                    const std::string l = text.substr(b, e - b);
-                    size_t q = l.find_first_of("\"<", l.find("include"));
-                    size_t z = q == l.npos ? q : l.find_first_of("\">", q + 1);
-                    if (z != l.npos)
-                        includes_[fs::path(l.substr(q + 1, z - q - 1)).filename().string()].push_back({f, int(i) + 1});
-                }
-                b = e + 1;
-            }
-        }
-    });
+    std::call_once(read_includes_, [&] { read_includes(); });
     static const std::vector<Site> none;
     auto it = includes_.find(fs::path(file).filename().string());
     return it == includes_.end() ? none : it->second;
