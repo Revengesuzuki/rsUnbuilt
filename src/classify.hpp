@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Revengesuzuki
+#pragma once
+#include "scan.hpp"
+
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
+
+// Why a never-entered branch is or is not a finding.
+enum class Kind {
+    Option,        // a person can switch it on or off
+    BuiltElsewhere,// the same option is built, only not together with this file
+    Platform,      // operating system, processor or compiler
+    Probe,         // answered by a configure step
+    External,      // comes from a library or system header
+    Derived,       // the source sets it from other conditions
+    Fallback,      // only supplies default definitions
+    Constant,      // #if 0 and the like
+    Docs,          // only for a documentation tool
+};
+const char* kind_name(Kind k);
+
+// Facts about macros that come from reading the project, not from a compiler.
+class Project {
+public:
+    // Reads every source and build file under root. Hidden folders and CMake
+    // build folders are left out.
+    void load(const std::string& root);
+
+    std::map<std::string, Scan> sources;       // relative path to scan
+    std::map<std::string, std::string> hashes; // relative path to source_hash
+
+    // origins: bits from all records. on: single macros seen switched on.
+    struct Verdict {
+        Kind kind;
+        std::string option; // set for Option and BuiltElsewhere
+        bool off = false;   // the missing build is the one with the option off
+    };
+    Verdict judge(const Scan& s, size_t branch, const std::map<std::string, int>& origins,
+                  const std::set<std::string>& on, const std::set<std::string>& off) const;
+
+    // file:line where the option is offered or gets its default, empty if nowhere
+    std::string declared(const std::string& macro) const;
+
+private:
+    Kind macro_kind(const std::string& m, const std::map<std::string, int>& origins, bool compared) const;
+    void read_build_file(const std::string& rel, const std::string& text);
+
+    std::set<std::string> tested_;
+    std::map<std::string, std::string> defaults_; // #ifndef X / #define X
+    std::map<std::string, std::string> offered_;  // option(X) and -DX in build files
+    std::set<std::string> asked_;                 // the option() ones of those
+    std::set<std::string> fixed_;                 // #define X without a guard, or a computed default
+    std::set<std::string> configured_;            // #cmakedefine X, or #undef X in a template
+    std::set<std::string> in_code_;               // used outside directives
+};
+
+// Notes which single options the entered branches prove to be on or off in some job.
+void learn_states(const Scan& s, std::set<std::string>& on, std::set<std::string>& off);

@@ -1,0 +1,443 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Revengesuzuki
+#include "classify.hpp"
+#include "record.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <filesystem>
+#include <string_view>
+
+namespace fs = std::filesystem;
+
+const char* kind_name(Kind k)
+{
+    switch (k) {
+    case Kind::Option: return "option";
+    case Kind::BuiltElsewhere: return "option built elsewhere";
+    case Kind::Platform: return "platform or compiler";
+    case Kind::Probe: return "configure check";
+    case Kind::External: return "library or system value";
+    case Kind::Derived: return "set by the source";
+    case Kind::Fallback: return "default definition";
+    case Kind::Constant: return "constant condition";
+    case Kind::Docs: return "documentation only";
+    }
+    return "";
+}
+
+namespace {
+
+bool contains(const std::string& s, const char* p) { return s.find(p) != s.npos; }
+bool starts(const std::string& s, const char* p) { return s.rfind(p, 0) == 0; }
+
+std::string lower(std::string s)
+{
+    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+    return s;
+}
+
+// Names compilers and platforms used before the reserved underscore spelling,
+// and names that build systems pass for a platform.
+bool platform_name(const std::string& m)
+{
+    if (starts(m, "__") || (m.size() > 1 && m[0] == '_' && std::isupper(static_cast<unsigned char>(m[1]))))
+        return true;
+    static const std::set<std::string> names = {
+        "aix", "amiga", "amigaos", "android", "atarist", "beos", "bsd", "cygwin", "darwin", "djgpp", "dos", "emscripten",
+        "freebsd", "haiku", "hpux", "i386", "linux", "lint", "macintosh", "macos", "macosx", "mingw", "mingw32", "mips", "msdos",
+        "msvc", "netbsd", "next", "openbsd", "os2", "os400", "osx", "qnx", "rc_invoked", "riscos", "sgi", "solaris", "sparc", "sun",
+        "sunos", "sunos4", "sunos5", "svr4", "swig", "symbian", "ultrix", "unix", "vax", "vms", "vxworks", "watcom", "win16", "win32", "win64", "wince",
+        "windows", "winrt"};
+    std::string l = lower(m);
+    if (names.count(l) || starts(m, "TARGET_OS_") || starts(m, "TARGET_CPU_") || starts(m, "WINAPI_"))
+        return true;
+    // AIX_CC, PROJECT_UNIX_OPENBSD, SENDFILE_IS_MACOSX: the platform is the first or last word
+    static const std::set<std::string> words = {
+        "aix", "android", "bsd", "cygwin", "darwin", "emscripten", "freebsd", "haiku", "hpux", "linux", "macos", "macosx",
+        "mingw", "msvc", "netbsd", "openbsd", "osx", "qnx", "solaris", "win32", "win64", "winapi", "wince", "windows"};
+    if (words.count(l.substr(0, l.find('_'))) || words.count(l.substr(l.rfind('_') + 1)))
+        return true;
+    // FOO_DLL_IMPORT, BUILD_DLL
+    for (size_t b = 0; b != l.npos && b < l.size();) {
+        size_t e = l.find('_', b);
+        if (l.substr(b, e == l.npos ? e : e - b) == "dll")
+            return true;
+        b = e == l.npos ? e : e + 1;
+    }
+    return false;
+}
+
+// OPENSSL_IS_BORINGSSL gives OPENSSL. Empty for prefixes that say nothing.
+std::string library_prefix(const std::string& m)
+{
+    static const std::set<std::string> common = {"NO", "USE", "WITH", "WITHOUT", "ENABLE", "DISABLE", "DEBUG", "BUILD", "MAX", "MIN", "TEST"};
+    size_t u = m.find('_');
+    if (u == m.npos || u < 3 || common.count(m.substr(0, u)))
+        return {};
+    return m.substr(0, u + 1);
+}
+
+bool probe_name(const std::string& m)
+{
+    return starts(m, "HAVE_") || contains(m, "_HAVE_") || starts(m, "SIZEOF_") || contains(m, "_SIZEOF_") || starts(m, "HAS_") || starts(m, "NEED_");
+}
+
+// 0x30000000L > X, X >= 3: the macro is read as a number that somebody else sets.
+bool compares(const std::string& cond)
+{
+    for (size_t i = 0; i < cond.size(); ++i) {
+        char c = cond[i], n = i + 1 < cond.size() ? cond[i + 1] : '\0';
+        if ((c == '<' || c == '>') && n == c) {
+            ++i;
+            continue;
+        }
+        if (c == '<' || c == '>' || (c == '=' && n == '='))
+            return true;
+    }
+    return false;
+}
+
+bool negated(const Branch& b)
+{
+    if (b.kind == "ifndef" || b.kind == "elifndef")
+        return true;
+    for (size_t i = 0; i < b.cond.size(); ++i)
+        if (b.cond[i] == '!' && (i + 1 >= b.cond.size() || b.cond[i + 1] != '='))
+            return true;
+    return false;
+}
+
+// Only names, "defined", parentheses and &&: entering it means every name is on.
+bool plain(const std::string& cond)
+{
+    for (char c : cond)
+        if (!is_word(c) && c != ' ' && c != '(' && c != ')' && c != '&')
+            return false;
+    return true;
+}
+
+bool source_name(const std::string& ext)
+{
+    static const std::set<std::string> e = {".c", ".cc", ".cpp", ".cxx", ".c++", ".h", ".hh", ".hpp", ".hxx", ".h++",
+                                            ".inl", ".inc", ".ipp", ".tcc", ".tpp", ".m", ".mm"};
+    return e.count(ext) != 0;
+}
+
+bool build_name(const std::string& name, const std::string& ext)
+{
+    return name == "CMakeLists.txt" || ext == ".cmake" || ext == ".mk" || ext == ".am" || ext == ".ac" || ext == ".gyp" || ext == ".gypi"
+        || name == "meson.build" || starts(name, "Makefile") || starts(name, "makefile") || name == "GNUmakefile" || starts(name, "configure.");
+}
+
+} // namespace
+
+void Project::read_build_file(const std::string& rel, const std::string& text)
+{
+    int line = 1;
+    size_t counted = 0;
+    auto where = [&](size_t at) {
+        for (; counted < at; ++counted)
+            line += text[counted] == '\n';
+        return rel + ":" + std::to_string(line);
+    };
+    auto word_at = [&](size_t i) {
+        size_t b = i;
+        while (i < text.size() && is_word(text[i]))
+            ++i;
+        return text.substr(b, i - b);
+    };
+    const bool cmake = rel.ends_with("CMakeLists.txt") || rel.ends_with(".cmake");
+    for (size_t i = 0; i < text.size(); ++i) {
+        if (text[i] == '#') { // comments hold plenty of old options
+            while (i < text.size() && text[i] != '\n')
+                ++i;
+            continue;
+        }
+        if (text[i] == '-' && i + 2 < text.size() && text[i + 1] == 'D' && (i == 0 || !is_word(text[i - 1]))) {
+            std::string w = word_at(i + 2);
+            if (tested_.count(w))
+                offered_.emplace(w, where(i));
+            i += 1 + w.size();
+            continue;
+        }
+        if (!cmake || !std::isalpha(static_cast<unsigned char>(text[i])))
+            continue;
+        const size_t at = i;
+        std::string call = lower(word_at(i));
+        i += call.size();
+        size_t p = i;
+        while (p < text.size() && (text[p] == ' ' || text[p] == '\t'))
+            ++p;
+        if (p >= text.size() || text[p] != '(') {
+            --i;
+            continue;
+        }
+        size_t close = text.find(')', p);
+        std::string body = text.substr(p + 1, close == text.npos ? text.npos : close - p - 1);
+        auto ids = identifiers(body);
+        if (ids.empty())
+            continue;
+        if (call == "option" || call == "cmake_dependent_option" || (call == "set" && std::find(ids.begin(), ids.end(), "CACHE") != ids.end() && std::find(ids.begin(), ids.end(), "INTERNAL") == ids.end())) {
+            if (tested_.count(ids[0]))
+                offered_.emplace(ids[0], where(at)), asked_.insert(ids[0]);
+        } else if (call == "target_compile_definitions" || call == "add_compile_definitions") {
+            for (auto& w : ids)
+                if (tested_.count(w))
+                    offered_.emplace(w, where(at));
+        }
+    }
+}
+
+void Project::load(const std::string& root)
+{
+    std::vector<std::pair<std::string, std::string>> build, templates;
+    std::error_code ec;
+    auto it = fs::recursive_directory_iterator(root, fs::directory_options::skip_permission_denied, ec);
+    for (; !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+        const fs::path& p = it->path();
+        const std::string name = p.filename().string();
+        if (it->is_directory(ec)) {
+            if (name[0] == '.' || fs::exists(p / "CMakeCache.txt", ec))
+                it.disable_recursion_pending();
+            continue;
+        }
+        if (!it->is_regular_file(ec) || it->is_symlink(ec))
+            continue;
+        const std::string ext = lower(p.extension().string());
+        const std::string rel = p.string().substr(root.size() + 1);
+        const bool source = source_name(ext), builds = build_name(name, ext), tmpl = ext == ".in" || ext == ".cmake" || ext == ".cmakein";
+        std::string text;
+        if (!(source || builds || tmpl) || !read_file(p.string(), text))
+            continue;
+        if (source) {
+            Scan s = scan_source(text);
+            for (const Branch& b : s.branches)
+                for (auto& w : identifiers(b.cond))
+                    tested_.insert(w);
+            hashes[rel] = source_hash(text);
+            sources.emplace(rel, std::move(s));
+        }
+        if (tmpl)
+            templates.emplace_back(rel, text);
+        if (builds)
+            build.emplace_back(rel, std::move(text));
+    }
+
+    for (auto& [rel, s] : sources) {
+        std::vector<int> owner(s.lines.size() + 2, -1);
+        for (size_t k = 0; k < s.branches.size(); ++k)
+            for (int l = s.branches[k].body; l <= s.branches[k].end; ++l)
+                owner[size_t(l)] = int(k);
+        for (size_t i = 0; i < s.lines.size(); ++i) {
+            std::string_view rest;
+            std::string_view d = directive(s.lines[i], &rest);
+            if (d.empty()) {
+                for (auto& w : identifiers(s.lines[i]))
+                    if (tested_.count(w))
+                        in_code_.insert(w);
+                continue;
+            }
+            if (d != "define")
+                continue;
+            size_t n = 0;
+            while (n < rest.size() && is_word(rest[n]))
+                ++n;
+            std::string m(rest.substr(0, n));
+            for (auto& w : identifiers(rest.substr(n))) // a value handed on through another macro
+                if (tested_.count(w) && w != m)
+                    in_code_.insert(w);
+            if (!tested_.count(m))
+                continue;
+            bool guarded = false, computed = false;
+            for (int b = owner[i + 1]; b >= 0 && !guarded; b = s.branches[size_t(b)].parent) {
+                const Branch& g = s.branches[size_t(b)];
+                auto ids = identifiers(g.cond);
+                guarded = negated(g) && std::find(ids.begin(), ids.end(), m) != ids.end();
+                if (guarded)
+                    break;
+                // the default itself is picked by the platform
+                for (const Branch& x : s.branches)
+                    if (x.chain == g.chain && x.line <= g.line)
+                        for (auto& w : identifiers(x.cond))
+                            computed |= platform_name(w) || probe_name(w);
+            }
+            // a function-like macro is not a switch
+            if (guarded && !computed && !(n < rest.size() && rest[n] == '('))
+                defaults_.emplace(m, rel + ":" + std::to_string(i + 1));
+            else
+                fixed_.insert(m);
+        }
+    }
+    for (auto& [rel, text] : templates) {
+        Scan s = scan_source(text);
+        for (auto& l : s.lines) {
+            std::string_view rest;
+            std::string_view d = directive(l, &rest);
+            if (d == "cmakedefine" || d == "cmakedefine01" || d == "undef" || d == "mesondefine")
+                if (auto ids = identifiers(rest); !ids.empty())
+                    configured_.insert(ids[0]);
+        }
+    }
+    for (auto& [rel, text] : build)
+        read_build_file(rel, text);
+}
+
+std::string Project::declared(const std::string& m) const
+{
+    if (auto it = offered_.find(m); it != offered_.end())
+        return it->second;
+    if (auto it = defaults_.find(m); it != defaults_.end())
+        return it->second;
+    return {};
+}
+
+Kind Project::macro_kind(const std::string& m, const std::map<std::string, int>& origins, bool compared) const
+{
+    auto o = origins.find(m);
+    const int from = o == origins.end() ? 0 : o->second;
+    if (contains(lower(m), "doxygen"))
+        return Kind::Docs;
+    if (platform_name(m) || (from & FromCompiler))
+        return Kind::Platform;
+    if (from & FromOutside)
+        return Kind::External;
+    if (asked_.count(m))
+        return Kind::Option;
+    if (offered_.count(m) && !probe_name(m))
+        return Kind::Option;
+    if (probe_name(m) || configured_.count(m))
+        return Kind::Probe;
+    // a guarded default means "override me", even if one config header does
+    if (defaults_.count(m))
+        return Kind::Option;
+    if (fixed_.count(m))
+        return Kind::Derived;
+    // Nobody in the project defines it. Its value is used, so it is a constant
+    // or a hook from somewhere else. A name that is only tested is a switch.
+    if (compared || in_code_.count(m))
+        return Kind::External;
+    // OPENSSL_VERSION_NUMBER came from a system header, so OPENSSL_NO_RSA would too
+    if (const std::string p = library_prefix(m); !p.empty())
+        for (auto x = origins.lower_bound(p); x != origins.end() && starts(x->first, p.c_str()); ++x)
+            if ((x->second & FromOutside) && !fixed_.count(x->first) && !defaults_.count(x->first))
+                return Kind::External;
+    return Kind::Option;
+}
+
+namespace {
+
+// #ifndef X whose first line of its own is #define X
+bool header_guard(const Scan& s, const Branch& b)
+{
+    if (!negated(b) || b.own.empty())
+        return false;
+    std::string_view rest;
+    if (directive(s.lines[size_t(b.own[0]) - 1], &rest) != "define")
+        return false;
+    auto tested = identifiers(b.cond), defined = identifiers(rest);
+    return tested.size() == 1 && defined.size() == 1 && tested[0] == defined[0];
+}
+
+} // namespace
+
+Project::Verdict Project::judge(const Scan& s, size_t index, const std::map<std::string, int>& origins,
+                                const std::set<std::string>& on, const std::set<std::string>& off) const
+{
+    const Branch& b = s.branches[index];
+    // The enclosing #if was not entered either, or it would have been seen
+    // through another inner branch. If its option is off, that is the reason.
+    if (b.parent >= 0 && !b.entered && s.branches[size_t(b.parent)].own.empty() && !s.branches[size_t(b.parent)].entered) {
+        Verdict p = judge(s, size_t(b.parent), origins, on, off);
+        if (p.kind != Kind::BuiltElsewhere && p.kind != Kind::Derived)
+            return p;
+    }
+    if (header_guard(s, b))
+        return {Kind::Derived, {}, false};
+
+    std::vector<const Branch*> tests; // the conditions that decide this arm
+    if (b.kind == "else") {
+        for (const Branch& x : s.branches)
+            if (x.chain == b.chain && x.line < b.line)
+                tests.push_back(&x);
+    } else {
+        tests.push_back(&b);
+    }
+
+    Verdict v{Kind::Option, {}, negated(b)};
+    if (b.kind == "else") // the #else of #ifndef X is the arm with X on
+        v.off = !std::all_of(tests.begin(), tests.end(), [](const Branch* t) { return negated(*t); });
+    std::vector<std::string> names;
+    int worst = -1;
+    // the first reason in this order wins
+    static const Kind order[] = {Kind::Docs, Kind::Platform, Kind::Probe, Kind::External, Kind::Derived, Kind::Option};
+    for (const Branch* t : tests)
+        for (auto& w : identifiers(t->cond)) {
+            Kind k = macro_kind(w, origins, compares(t->cond));
+            int rank = int(std::find(std::begin(order), std::end(order), k) - std::begin(order));
+            if (worst < 0 || rank < worst)
+                worst = rank;
+            if (std::find(names.begin(), names.end(), w) == names.end())
+                names.push_back(w);
+        }
+    if (names.empty()) {
+        v.kind = Kind::Constant;
+        return v;
+    }
+    v.kind = order[worst];
+    if (v.kind != Kind::Option)
+        return v;
+    if (v.off && b.defines_only) {
+        v.kind = Kind::Fallback;
+        return v;
+    }
+
+    if (v.off) {
+        // "never off" only means something for an option the project offers
+        for (auto& n : names)
+            if (declared(n).empty()) {
+                v.kind = Kind::Derived;
+                return v;
+            }
+        if (names.size() == 1 && off.count(names[0]))
+            v.kind = Kind::BuiltElsewhere;
+    } else {
+        // blame only the options that no job switched on
+        std::vector<std::string> missing;
+        for (auto& n : names)
+            if (!on.count(n))
+                missing.push_back(n);
+        if (!missing.empty() && b.cond.find("||") == b.cond.npos)
+            names = missing;
+        else if (missing.empty() && names.size() == 1)
+            v.kind = Kind::BuiltElsewhere;
+    }
+    std::sort(names.begin(), names.end());
+    for (auto& n : names)
+        v.option += (v.option.empty() ? "" : " + ") + n;
+    return v;
+}
+
+void learn_states(const Scan& s, std::set<std::string>& on, std::set<std::string>& off)
+{
+    for (const Branch& b : s.branches) {
+        if (!b.entered)
+            continue;
+        if (b.kind == "else") {
+            const Branch* only = nullptr;
+            int arms = 0;
+            for (const Branch& x : s.branches)
+                if (x.chain == b.chain && x.line < b.line)
+                    only = &x, ++arms;
+            auto ids = arms == 1 && plain(only->cond) ? identifiers(only->cond) : std::vector<std::string>();
+            if (ids.size() == 1)
+                (only->kind == "ifndef" ? on : off).insert(ids[0]);
+        } else if (plain(b.cond)) {
+            auto ids = identifiers(b.cond);
+            if (!negated(b))
+                on.insert(ids.begin(), ids.end());
+            else if (ids.size() == 1 && !b.defines_only)
+                off.insert(ids[0]);
+        }
+    }
+}

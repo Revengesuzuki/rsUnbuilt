@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Revengesuzuki
+#pragma once
+#include <string>
+#include <vector>
+
+struct Command {
+    std::string dir;
+    std::string file;
+    std::vector<std::string> args; // turned into a preprocess-only call
+    std::string problem;           // why it cannot be run, empty if it can
+    bool skip = false;             // not C or C++, nothing to record
+};
+
+// Reads compile_commands.json. Repeated commands are merged.
+// Throws std::runtime_error when the file cannot be used.
+std::vector<Command> load_commands(const std::string& path);
+
+std::vector<std::string> split_command(const std::string& s);
