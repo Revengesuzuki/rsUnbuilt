@@ -49,5 +49,12 @@ If another tool ships compiler-backed recording and merging before 10 January,
   the tool and is meant to shrink.
 - `try` changes one finding at a time with `-D` or `-U` and compiles with
   `-fsyntax-only`. It never says that an option works, only that it compiles.
+- `try` may add a second option to explain an error, never to claim that the
+  first one works. It has to keep the compiler inside the same branches.
+- A header that beats the command line is changed in a copy made of symbolic
+  links, never in the project. Only headers, a source file that defines a macro
+  uses it for itself.
+- The release holds one program, static, for x86-64 Linux. `prebuilt.txt` ties
+  it to the exact sources, so the action never runs an old one.
 - Bugs found in other projects are not written down in this repository before
   their maintainers know about them.

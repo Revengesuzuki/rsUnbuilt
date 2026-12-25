@@ -25,13 +25,16 @@ not entered, platform or compiler: 1
 1 option never built
 ```
 
-This is version 0.1.0, the first one. Expect rough edges.
+This is version 0.2.0. Expect rough edges.
 
 ## Three commands
 
 You need CMake 3.20 and a C++20 compiler. There are no other dependencies.
 
     cmake -S . -B build && cmake --build build
+
+Or take the Linux program from the release. It is linked statically and needs
+no libraries, only the compiler that your project uses anyway.
 
 In each job, after the project has been configured with
 `CMAKE_EXPORT_COMPILE_COMMANDS=ON` (or built under Bear):
@@ -59,8 +62,8 @@ Then find out which of the options are already broken:
     rsunbuilt try records/ --expect 12 -p build
 
 `try` adds `-DWITH_TRACE` to the commands that read the branch, compiles
-without writing any file and shows the errors that lie inside code no job
-builds:
+without writing into the project and shows the errors that lie inside code no
+job builds:
 
 ```
 DOES NOT COMPILE, errors inside code that no job builds: 1
@@ -69,15 +72,44 @@ DOES NOT COMPILE, errors inside code that no job builds: 1
 1 option does not compile when switched on alone
 ```
 
-It checks that the switch really leads into the branch. Where it does not, the
-option is listed as `NOT TRIED`. Options that ask for a header, a value or
-another option are listed apart. An error can also mean that the option needs a
-second macro, so read the line before you call it a bug. The exit code is 1
-when an option does not compile, and 2 when the project did not compile before
-anything was changed.
+It works the switches out of the condition. For `#if A && !B` it uses `-DA -UB`,
+for `#if LEVEL == 3` it uses `-DLEVEL=3`, and it checks that the compiler really
+got into the branch. Where it cannot get in, the option is listed as
+`NOT TRIED`.
 
-`action.yml` wraps all three commands and moves the records between jobs. This
-repository uses it on itself, see [ci.yml](.github/workflows/ci.yml).
+Some projects set their options in a header, and that header wins over the
+command line. Then `try` makes a copy of the project out of symbolic links in
+the folder for temporary files, changes the one line there and compiles the
+copy. The output says so (`in a copy of config.h:12`). Your files are not
+touched and the copy is removed at the end.
+
+If the code does not compile, `try` looks for the reason before it blames you:
+
+| Heading | Meaning |
+|---|---|
+| `DOES NOT COMPILE, errors inside code ...` | nothing explained the error away |
+| `DOES NOT COMPILE, uses a name that this project never defines` | could be a bug, a header or a `-D` that you have to supply, or a library |
+| `needs a second option, compiles with both` | it found the option that guards what was missing |
+| `asks for something else` | a header, a value, a newer language standard, or your own `#error` |
+| `written for another platform or compiler` | uses a type or a member from somewhere else |
+| `errors in other code` | the errors are outside the option's own code, or two files define the same thing |
+
+The exit code is 1 for the first two and 2 when the project did not compile
+before anything was changed.
+
+How often is it wrong? We ran it on 20 C and C++ projects that we had not
+looked at while writing the rules, with 365 never-built options, and read every
+alarm. Under the first heading there were 13 and all were real: the code uses
+something that the project has renamed, removed or never had. Under the second
+there were 11, and 4 of those were real. The other 7 were for FreeBSD, macOS or
+a library we did not have. Two rules were changed after a first run on these
+projects, so they are not a perfectly clean test. In that first run 2 more
+alarms under the first heading were wrong and one real one was missing.
+
+`action.yml` wraps all three commands and moves the records between jobs. On
+64-bit Intel Linux it downloads the program from the release and checks its
+SHA-256, everywhere else it compiles it. This repository uses the action on
+itself, see [ci.yml](.github/workflows/ci.yml).
 
 ## Starting with an old project
 
@@ -101,7 +133,7 @@ A macro is an option when a person decides its value: `option()` in CMake, `-D`
 in a build file, a default behind `#ifndef`, or a name that is only ever tested
 and never set. These are not options, and the report only counts them:
 
-* macros from a compiler, an operating system or a system header
+* macros from a compiler, an operating system, a processor or a system header
 * results of configure checks such as `HAVE_POLL`
 * macros the source sets from other conditions
 * `#if 0`, and blocks that exist for a documentation tool
@@ -130,6 +162,7 @@ always with a reason:
   counted as `NOT CHECKED`.
 * Options that choose whole files. A source file that no job compiled is
   counted at the end and does not change the exit code.
+* That an option is fine because `try` compiled it. The linker never runs.
 
 ## Where it runs
 

@@ -36,10 +36,32 @@ outputs:
 runs:
   using: composite
   steps:
-    - name: Build rsunbuilt
+    # prebuilt.txt names the release file, its SHA-256 and the sources it was
+    # built from. Anything that does not match is compiled instead.
+    - name: Get rsunbuilt
       shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
       run: |
-        cmake -S "$GITHUB_ACTION_PATH" -B "$RUNNER_TEMP/rsunbuilt" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF > /dev/null
+        tool="$RUNNER_TEMP/rsunbuilt/rsunbuilt"
+        if [ -x "$tool" ]; then exit 0; fi
+        mkdir -p "$RUNNER_TEMP/rsunbuilt"
+        cd "$GITHUB_ACTION_PATH"
+        if [ "$RUNNER_OS-$RUNNER_ARCH" = Linux-X64 ]; then
+          read -r version file sum source < prebuilt.txt
+          if [ "$(export LC_ALL=C; cat CMakeLists.txt src/* | sha256sum | cut -d' ' -f1)" = "$source" ]; then
+            gh release download "$version" --repo Revengesuzuki/rsUnbuilt --pattern "$file" --output "$tool.new" 2> /dev/null \
+              || curl -fsSL --retry 2 -o "$tool.new" "https://github.com/Revengesuzuki/rsUnbuilt/releases/download/$version/$file" || true
+            if [ -f "$tool.new" ] && echo "$sum  $tool.new" | sha256sum --check --status; then
+              chmod +x "$tool.new"
+              mv "$tool.new" "$tool"
+              echo "using $file from release $version"
+              exit 0
+            fi
+          fi
+          echo "no release file for these sources, compiling"
+        fi
+        cmake -S . -B "$RUNNER_TEMP/rsunbuilt" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF > /dev/null
         cmake --build "$RUNNER_TEMP/rsunbuilt" --parallel
 
     - name: Record
