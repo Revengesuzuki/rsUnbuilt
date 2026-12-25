@@ -271,7 +271,7 @@ int run_record(const RecordOptions& o)
         std::cerr << "rsunbuilt: " << e.what() << "\n";
         return 2;
     }
-    std::cout << r.job << ": " << r.commands << " commands, " << r.files.size() << " project files, written to " << out << "\n";
+    std::cout << r.job << ": " << r.commands << (r.commands == 1 ? " command, " : " commands, ") << r.files.size() << (r.files.size() == 1 ? " project file" : " project files") << ", written to " << out << "\n";
     if (!r.skipped.empty())
         std::cout << "skipped " << r.skipped.size() << " commands that are not C or C++, first: " << r.skipped[0] << "\n";
     if (r.failures.empty())
