@@ -7,9 +7,6 @@
 #include <utility>
 #include <vector>
 
-// Where a macro got its value during a job.
-enum Origin { FromCompiler = 1, FromOutside = 2, FromCommand = 4, FromProject = 8 };
-
 struct FileRecord {
     std::string hash;
     std::set<int> entered; // directive lines of the branches the compiler went into

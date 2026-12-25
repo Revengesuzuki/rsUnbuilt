@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Revengesuzuki
+#pragma once
+#include "analyse.hpp"
+
+struct TryOptions {
+    AnalysisInput input;
+    std::string build = "build"; // folder or file
+    std::vector<std::string> only; // option names, empty for all
+    unsigned threads = 0;
+};
+
+// Switches never-built options on, one at a time, and compiles the files that test them.
+int run_try(const TryOptions& o);
+
+// One "file:line:column: error: text" line, or false.
+struct CompilerError {
+    std::string file;
+    int line = 0;
+    std::string text;
+};
+bool parse_error(const std::string& line, CompilerError& e);

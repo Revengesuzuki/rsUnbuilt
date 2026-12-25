@@ -72,7 +72,7 @@ bool expand_responses(std::vector<std::string>& args, const std::string& dir, in
 
 bool starts(const std::string& s, const char* p) { return s.rfind(p, 0) == 0; }
 
-std::vector<std::string> preprocess_args(const std::vector<std::string>& in)
+std::vector<std::string> plain_args(const std::vector<std::string>& in)
 {
     // bear can record clang's inner -cc1 call instead of the clang command
     const bool cc1 = in.size() > 1 && in[1] == "-cc1";
@@ -99,8 +99,6 @@ std::vector<std::string> preprocess_args(const std::vector<std::string>& in)
             continue;
         out.push_back(a);
     }
-    for (const char* a : {"-E", "-fdirectives-only", "-dD", "-dI", "-w"})
-        out.push_back(a);
     return out;
 }
 
@@ -151,7 +149,7 @@ std::vector<Command> load_commands(const std::string& path)
             else if (!expand_responses(args, c.dir))
                 c.problem = "response files are nested too deeply";
             else
-                c.args = preprocess_args(args);
+                c.args = plain_args(args);
         }
         if (known.emplace(c.dir + '\n' + c.problem + '\n' + (c.problem.empty() ? "" : c.file), c.args).second)
             out.push_back(std::move(c));

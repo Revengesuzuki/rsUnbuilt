@@ -7,7 +7,7 @@
 struct Command {
     std::string dir;
     std::string file;
-    std::vector<std::string> args; // turned into a preprocess-only call
+    std::vector<std::string> args; // no output file, no warnings, no -c
     std::string problem;           // why it cannot be run, empty if it can
     bool skip = false;             // not C or C++, nothing to record
 };

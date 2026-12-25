@@ -2,9 +2,11 @@
 // Copyright (C) 2026 Revengesuzuki
 #include "record.hpp"
 #include "report.hpp"
+#include "try.hpp"
 
 #include <cstdlib>
 #include <exception>
+#include <filesystem>
 #include <iostream>
 #include <sstream>
 
@@ -13,20 +15,34 @@ namespace {
 const char* const usage = R"(usage:
   rsunbuilt record --job NAME [-p BUILD] [--root DIR] [-o FILE] [-j N]
   rsunbuilt report RECORD... [--root DIR] [--expect N|NAME,NAME] [--allow FILE]
+                   [--baseline FILE | --write-baseline FILE]
                    [--json FILE] [--all] [--github]
+  rsunbuilt try RECORD... [-p BUILD] [--option NAME]... [--root DIR]
+                   [--expect N|NAME,NAME] [--allow FILE] [-j N]
   rsunbuilt --version
 
 record  asks the compiler of this CI job which #if branches it enters.
         BUILD is a folder with compile_commands.json, or that file ("build").
 report  lists the options whose code no recorded job entered.
         RECORD is a file from record, or a folder that holds *.rsu.json files.
+try     switches each of those options on, one at a time, and compiles. Shows
+        the errors inside the branches that no job entered. Writes no files.
 
-exit code: 0 nothing found, 1 an option is never built, 2 incomplete or wrong use
+exit code: 0 nothing found, 1 an option is never built (report) or broken (try),
+           2 incomplete or wrong use
 )";
 
 struct UsageError {
     std::string text;
 };
+
+unsigned threads(const std::string& s)
+{
+    unsigned long n = std::strtoul(s.c_str(), nullptr, 10);
+    if (n == 0 || n > 1024)
+        throw UsageError{"-j needs a number from 1 to 1024"};
+    return unsigned(n);
+}
 
 int run(int argc, char** argv)
 {
@@ -55,9 +71,7 @@ int run(int argc, char** argv)
             else if (a[i] == "--job") o.job = value();
             else if (a[i] == "-o") o.output = value();
             else if (a[i] == "-j") {
-                o.threads = unsigned(std::strtoul(value().c_str(), nullptr, 10));
-                if (o.threads == 0 || o.threads > 1024)
-                    throw UsageError{"-j needs a number from 1 to 1024"};
+                o.threads = threads(value());
             } else throw UsageError{"unknown argument " + a[i]};
         }
         if (o.job.empty())
@@ -66,25 +80,41 @@ int run(int argc, char** argv)
             throw UsageError{"the job name has a '/', give a file with -o"};
         return run_record(o);
     }
-    if (a[0] == "report") {
+    if (a[0] == "report" || a[0] == "try") {
+        const bool report = a[0] == "report";
         ReportOptions o;
+        TryOptions t;
+        std::string root = ".";
         for (; i < a.size(); ++i) {
-            if (a[i] == "--root") o.root = value();
-            else if (a[i] == "--allow") o.allow = value();
-            else if (a[i] == "--json") o.json = value();
-            else if (a[i] == "--all") o.all = true;
-            else if (a[i] == "--github") o.github = true;
+            if (a[i] == "--root") root = value();
+            else if (a[i] == "--allow") o.input.allow = value();
             else if (a[i] == "--expect") {
                 std::istringstream in(value());
                 for (std::string n; std::getline(in, n, ',');)
                     if (!n.empty())
-                        o.expect.push_back(n);
-            } else if (a[i][0] == '-') throw UsageError{"unknown argument " + a[i]};
-            else o.records.push_back(a[i]);
+                        o.input.expect.push_back(n);
+            }
+            else if (report && a[i] == "--baseline") o.baseline = value();
+            else if (report && a[i] == "--write-baseline") o.write_baseline = value();
+            else if (report && a[i] == "--json") o.json = value();
+            else if (report && a[i] == "--all") o.all = true;
+            else if (report && a[i] == "--github") o.github = true;
+            else if (!report && a[i] == "-p") t.build = value();
+            else if (!report && a[i] == "--option") t.only.push_back(value());
+            else if (!report && a[i] == "-j") t.threads = threads(value());
+            else if (a[i][0] == '-') throw UsageError{"unknown argument " + a[i]};
+            else o.input.records.push_back(a[i]);
         }
-        if (o.records.empty())
-            throw UsageError{"report needs at least one record"};
-        return run_report(o);
+        if (o.input.records.empty())
+            throw UsageError{a[0] + " needs at least one record"};
+        if (!o.baseline.empty() && !o.write_baseline.empty())
+            throw UsageError{"use --baseline or --write-baseline, not both"};
+        std::error_code ec;
+        o.input.root = std::filesystem::canonical(root, ec).string();
+        if (ec)
+            throw UsageError{"no such folder: " + root};
+        t.input = o.input;
+        return report ? run_report(o) : run_try(t);
     }
     throw UsageError{"unknown command " + a[0]};
 }
