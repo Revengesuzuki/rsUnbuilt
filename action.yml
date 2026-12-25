@@ -1,0 +1,82 @@
+name: rsUnbuilt
+description: Which of your build options has no CI job ever compiled?
+author: Revengesuzuki
+
+inputs:
+  command:
+    description: record in every build job, report in one job after them
+    required: true
+  job:
+    description: "record: a name that no other job uses"
+    default: ""
+  build:
+    description: "record: folder with compile_commands.json"
+    default: build
+  records:
+    description: "report: folder with the downloaded records"
+    default: rsunbuilt-records
+  expect:
+    description: "report: number of jobs, or their names separated by commas"
+    default: ""
+  allow:
+    description: "report: allow list, default .rsunbuilt-allow"
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Build rsunbuilt
+      shell: bash
+      run: |
+        cmake -S "$GITHUB_ACTION_PATH" -B "$RUNNER_TEMP/rsunbuilt" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF > /dev/null
+        cmake --build "$RUNNER_TEMP/rsunbuilt" --parallel
+
+    - name: Record
+      if: inputs.command == 'record'
+      shell: bash
+      env:
+        JOB: ${{ inputs.job }}
+        BUILD: ${{ inputs.build }}
+      run: |
+        mkdir -p rsunbuilt-records
+        "$RUNNER_TEMP/rsunbuilt/rsunbuilt" record --job "$JOB" -p "$BUILD" -o "rsunbuilt-records/$JOB.rsu.json"
+
+    # an incomplete record is uploaded too, so that report can say what is missing
+    - name: Upload the record
+      if: ${{ !cancelled() && inputs.command == 'record' }}
+      uses: actions/upload-artifact@v7
+      with:
+        name: rsunbuilt-${{ inputs.job }}
+        path: rsunbuilt-records/${{ inputs.job }}.rsu.json
+
+    - name: Download the records
+      if: inputs.command == 'report'
+      uses: actions/download-artifact@v8
+      with:
+        pattern: rsunbuilt-*
+        path: ${{ inputs.records }}
+        merge-multiple: true
+
+    - name: Report
+      if: inputs.command == 'report'
+      shell: bash
+      env:
+        RECORDS: ${{ inputs.records }}
+        EXPECT: ${{ inputs.expect }}
+        ALLOW: ${{ inputs.allow }}
+      run: |
+        args=("$RECORDS" --github)
+        if [ -n "$EXPECT" ]; then args+=(--expect "$EXPECT"); fi
+        if [ -n "$ALLOW" ]; then args+=(--allow "$ALLOW"); fi
+        code=0
+        "$RUNNER_TEMP/rsunbuilt/rsunbuilt" report "${args[@]}" > "$RUNNER_TEMP/rsunbuilt.txt" || code=$?
+        cat "$RUNNER_TEMP/rsunbuilt.txt"
+        { echo '```'; grep -v '^::' "$RUNNER_TEMP/rsunbuilt.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+        exit $code
+
+    - name: Unknown command
+      if: inputs.command != 'record' && inputs.command != 'report'
+      shell: bash
+      run: |
+        echo "::error::command must be record or report"
+        exit 2

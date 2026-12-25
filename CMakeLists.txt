@@ -13,7 +13,26 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+find_package(Threads REQUIRED)
+
+add_library(rsu STATIC
+  src/classify.cpp src/compdb.cpp src/json.cpp src/process.cpp
+  src/record.cpp src/report.cpp src/scan.cpp)
+target_include_directories(rsu PUBLIC src)
+target_compile_definitions(rsu PUBLIC RSU_VERSION="${PROJECT_VERSION}")
+target_compile_options(rsu PUBLIC -Wall -Wextra)
+target_link_libraries(rsu PUBLIC Threads::Threads)
+
 add_executable(rsunbuilt src/main.cpp)
-target_compile_definitions(rsunbuilt PRIVATE RSU_VERSION="${PROJECT_VERSION}")
-target_compile_options(rsunbuilt PRIVATE -Wall -Wextra)
+target_link_libraries(rsunbuilt PRIVATE rsu)
 install(TARGETS rsunbuilt)
+
+include(CTest)
+if(BUILD_TESTING)
+  add_executable(rsu_tests tests/tests.cpp)
+  target_link_libraries(rsu_tests PRIVATE rsu)
+  target_compile_definitions(rsu_tests PRIVATE
+    TOOL="$<TARGET_FILE:rsunbuilt>" CXX="${CMAKE_CXX_COMPILER}")
+  add_dependencies(rsu_tests rsunbuilt)
+  add_test(NAME rsu_tests COMMAND rsu_tests)
+endif()

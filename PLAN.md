@@ -43,6 +43,9 @@ If another tool ships compiler-backed recording and merging before 10 January,
 - Only options that a person can switch are findings. Branches that depend on
   the platform, the compiler or a library version are counted and can be
   listed, but they do not fail the run.
-- An allow list entry needs a reason.
+- A guarded default (`#ifndef X`, `#define X 0`) marks an option even when one
+  of the project's own config headers sets it.
+- An allow list entry needs a reason. A way to accept all present findings at
+  once is planned for the second step, large projects start with over 100.
 - Bugs found in other projects are not written down in this repository before
   their maintainers know about them.
