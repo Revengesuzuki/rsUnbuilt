@@ -192,7 +192,8 @@ static void test_rule()
             "#ifdef IN_DOXYGEN\nint b4;\n#endif\n"   // 50
             "#ifdef GET_NAMES\nint b5;\n#endif\n#ifdef LOUD\nint b6;\n#endif\n#undef LOUD\n" // 53, 56
             "#ifdef notdef\nint b7;\n#endif\n" // 60
-            "#ifdef MY_F_TAKES_TEXT\nint b8;\n#endif\n"); // 63
+            "#ifdef MY_F_TAKES_TEXT\nint b8;\n#endif\n" // 63
+            "#ifdef GL_VERSION_3_2\nint b9;\n#endif\n"); // 66
     b.write("table.inc", "#ifdef GET_NAMES\nint c;\n#endif\n#undef GET_NAMES\n");
     Project p;
     p.load(b.dir.string());
@@ -220,6 +221,7 @@ static void test_rule()
     CHECK(at(56).kind == Kind::Option);
     CHECK(at(60).kind == Kind::Constant);
     CHECK(at(63).kind == Kind::Probe);
+    CHECK(at(66).kind == Kind::External);
     CHECK(p.declared("WITH_X") == "CMakeLists.txt:1");
     CHECK(p.declared("OLD").empty());
 }
