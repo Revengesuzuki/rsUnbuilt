@@ -6,6 +6,7 @@
 #include "process.hpp"
 #include "record.hpp"
 #include "scan.hpp"
+#include "try.hpp"
 
 #include <filesystem>
 #include <fstream>
@@ -142,7 +143,7 @@ static void test_commands()
             " {\"directory\": \"..\", \"file\": \"c.rc\", \"command\": \"windres c.rc\"}]");
     auto c = load_commands((b.dir / "db").string() + "/compile_commands.json");
     CHECK(c.size() == 3);
-    CHECK(c[0].args == (std::vector<std::string>{"gcc", "-DFROM_FILE", "-Wp,-DP", "a.c", "-E", "-fdirectives-only", "-dD", "-dI", "-w"}));
+    CHECK(c[0].args == (std::vector<std::string>{"gcc", "-DFROM_FILE", "-Wp,-DP", "a.c"}));
     CHECK(!c[1].problem.empty());
     CHECK(c[2].skip);
 }
@@ -274,6 +275,69 @@ static void test_run()
     CHECK(b.run({"report", "r", "--what"}).code == 2);
 }
 
+static void test_baseline()
+{
+    Sandbox b;
+    b.write("a.cpp", "#ifdef OLD_ONE\nint a;\n#endif\n#ifdef OLD_TWO\nint b;\n#endif\n");
+    b.database("one", {"a.cpp"}, "");
+    CHECK(b.run({"record", "-p", "one", "--job", "one"}).code == 0);
+    CHECK(b.run({"report", "one.rsu.json", "--expect", "2", "--write-baseline", ".rsunbuilt-baseline"}).code == 2);
+    CHECK(!fs::exists(b.dir / ".rsunbuilt-baseline")); // not from half the jobs
+    CHECK(b.run({"report", "one.rsu.json", "--write-baseline", ".rsunbuilt-baseline"}).code == 0);
+    auto o = b.run({"report", "one.rsu.json"});
+    CHECK(o.code == 0 && o.has("still never built: 2") && o.has("no new never-built option"));
+
+    b.write("a.cpp", "#ifdef OLD_ONE\nint a;\n#endif\n#ifdef FRESH\nint c;\n#endif\n");
+    CHECK(b.run({"record", "-p", "one", "--job", "one"}).code == 0);
+    o = b.run({"report", "one.rsu.json"});
+    CHECK(o.code == 1);
+    CHECK(o.has("FRESH  1 branch") && !o.has("OLD_ONE  1 branch"));
+    CHECK(o.has("no longer found: OLD_TWO") && o.has("1 new option never built"));
+    CHECK(b.run({"report", "one.rsu.json", "--baseline", "not-there"}).code == 2);
+}
+
+static void test_try()
+{
+    CompilerError e;
+    CHECK(parse_error("/a/b:c.h:12:3: error: no x", e) && e.file == "/a/b:c.h" && e.line == 12 && e.text == "no x");
+    CHECK(parse_error("a.c:1:10: fatal error: x.h: No such file", e) && e.text == "x.h: No such file");
+    CHECK(!parse_error("cc1: error: bad flag", e));
+    CHECK(!parse_error("a.c:3: note: x", e));
+
+    Sandbox b;
+    b.write("h.h", "#ifndef LIMIT\n#define LIMIT 1\n#endif\n"
+                   "#ifdef IN_HEADER\ninline int h() { return missing_h; }\n#endif\n");
+    b.write("a.cpp", "#include \"h.h\"\n"
+                     "#ifdef BAD\nint a = missing_a;\n#endif\n"
+                     "#ifdef GOOD\nint b = 1;\n#endif\n"
+                     "#ifdef ASKS\n#include \"nowhere.h\"\n#endif\n"
+                     "#if !LIMIT\nint c = missing_c;\n#endif\n"
+                     "#undef STUCK\n#ifdef STUCK\nint d;\n#endif\n"
+                     "#ifdef RENAME\n#define value other\n#endif\nint value = 1;\nint e = ::value + 0;\n"
+                     "#ifdef FAR\n#define FAR_TYPE nothing\n#else\n#define FAR_TYPE int\n#endif\nFAR_TYPE f;\n");
+    b.database("one", {"a.cpp"}, "");
+    CHECK(b.run({"record", "-p", "one", "--job", "one"}).code == 0);
+    auto o = b.run({"try", "one.rsu.json", "-p", "one"});
+    CHECK(o.code == 1);
+    CHECK(o.has("BAD  (-DBAD, entered 1 of 1)\n    a.cpp:3: "));
+    CHECK(o.has("IN_HEADER  (-DIN_HEADER, entered 1 of 1)\n    h.h:5: "));
+    CHECK(o.has("LIMIT off  (-DLIMIT=0, entered 1 of 1)\n    a.cpp:12: "));
+    CHECK(o.has("do not compile when switched on alone"));
+    CHECK(o.has("asks for something else, a header, a value or an #error: 1\n  ASKS"));
+    CHECK(o.has("does not lead into the branch: 1\n  STUCK"));
+    const size_t ok = o.text.find("\ncompiles: ");
+    CHECK(ok != o.text.npos && o.text.find("  GOOD", ok) != o.text.npos && o.text.find("  BAD", ok) == o.text.npos);
+    CHECK(o.text.find("  FAR", ok) == o.text.npos); // inside for gcc, in other code for clang
+    CHECK(!fs::exists(b.dir / "a.cpp.o"));
+
+    CHECK(b.run({"try", "one.rsu.json", "-p", "one", "--option", "GOOD"}).code == 0);
+    CHECK(b.run({"try", "one.rsu.json", "-p", "one", "--option", "BAD"}).code == 1);
+    CHECK(b.run({"try", "one.rsu.json", "-p", "one", "--option", "TYPO"}).code == 2);
+    CHECK(b.run({"try", "one.rsu.json", "-p", "one", "--expect", "2"}).code == 2);
+    b.database("fails", {"a.cpp"}, "-Dint=nope");
+    CHECK(b.run({"try", "one.rsu.json", "-p", "fails"}).code == 2); // broken before we touch it
+}
+
 static void test_line_directive()
 {
     Sandbox b;
@@ -293,6 +357,8 @@ int main()
     test_commands();
     test_rule();
     test_run();
+    test_baseline();
+    test_try();
     test_line_directive();
     if (failed)
         std::cerr << failed << " checks failed\n";
