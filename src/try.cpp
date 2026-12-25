@@ -994,10 +994,12 @@ private:
     bool names_other_system() const
     {
         static const std::set<std::string> systems = {
-            "aix", "android", "apple", "cygwin", "darwin", "freebsd", "haiku", "hpux", "ios", "macos", "macosx", "mingw", "msvc", "netbsd", "openbsd",
-            "osx", "qnx", "solaris", "wince", "windows", "win32", "win64",
+            "aix", "android", "cygwin", "freebsd", "haiku", "hpux", "ios", "mingw", "msvc", "netbsd", "openbsd", "qnx", "solaris", "wince", "windows", "win32", "win64",
 #ifndef __linux__
             "linux",
+#endif
+#ifndef __APPLE__
+            "apple", "darwin", "macos", "macosx", "osx",
 #endif
         };
         for (auto& w : option_words())

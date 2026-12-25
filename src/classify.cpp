@@ -57,7 +57,7 @@ bool platform_name(const std::string& m)
         "aarch64", "arm", "arm64", "armv7", "armv8", "loongarch", "mips", "neon", "power8", "power9", "powerpc", "ppc", "ppc32", "ppc64",
         "riscv", "s390", "s390x", "sparc", "sparc64", "esp32", "espidf", "stm32",
         "aix", "android", "bsd", "cygwin", "darwin", "emscripten", "freebsd", "haiku", "hpux", "linux", "macos", "macosx",
-        "mingw", "msvc", "netbsd", "openbsd", "osx", "qnx", "solaris", "win32", "win64", "winapi", "wince", "windows"};
+        "mingw", "msvc", "netbsd", "openbsd", "osx", "qnx", "solaris", "wasm", "win32", "win64", "winapi", "wince", "windows"};
     if (words.count(l.substr(0, l.find('_'))) || words.count(l.substr(l.rfind('_') + 1)))
         return true;
     // FOO_DLL_IMPORT, BUILD_DLL, USE_WIN32_IDN
@@ -79,6 +79,16 @@ bool means_never(const std::string& m)
     static const std::set<std::string> names = {"notdef", "notyet", "notused", "not_used", "never", "deadcode", "dead_code", "comment", "comment_only"};
     const std::string l = lower(m);
     return names.count(l) || l.ends_with("_comment");
+}
+
+// GL_VERSION_3_2, VK_VERSION_1_0: how some libraries say what they offer
+bool version_name(const std::string& m)
+{
+    const size_t v = m.find("_VERSION_");
+    if (v == m.npos || v == 0)
+        return false;
+    const std::string rest = m.substr(v + 9);
+    return rest.find('_') != rest.npos && rest.find_first_not_of("0123456789_") == rest.npos;
 }
 
 std::string library_prefix(const std::string& m)
@@ -379,7 +389,7 @@ Kind Project::macro_kind(const std::string& m, const std::map<std::string, int>&
         return Kind::Derived;
     // Nobody in the project defines it. Its value is used, so it is a constant
     // or a hook from somewhere else. A name that is only tested is a switch.
-    if (compared || in_code_.count(m) || guard_name(m))
+    if (compared || in_code_.count(m) || guard_name(m) || version_name(m))
         return Kind::External;
     // OPENSSL_VERSION_NUMBER came from a system header, so OPENSSL_NO_RSA would too
     if (const std::string p = library_prefix(m); !p.empty())
