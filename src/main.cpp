@@ -26,7 +26,8 @@ record  asks the compiler of this CI job which #if branches it enters.
 report  lists the options whose code no recorded job entered.
         RECORD is a file from record, or a folder that holds *.rsu.json files.
 try     switches each of those options on, one at a time, and compiles. Shows
-        the errors inside the branches that no job entered. Writes no files.
+        the errors inside the branches that no job entered. Never writes into
+        the project, but may make a copy of it in the temporary folder.
 
 exit code: 0 nothing found, 1 an option is never built (report) or broken (try),
            2 incomplete or wrong use

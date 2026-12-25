@@ -18,5 +18,6 @@ struct CompilerError {
     std::string file;
     int line = 0;
     std::string text;
+    std::string earlier; // file of the first definition, when the error is about a second one
 };
 bool parse_error(const std::string& line, CompilerError& e);

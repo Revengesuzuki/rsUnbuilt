@@ -3,6 +3,7 @@
 #include "process.hpp"
 
 #include <cerrno>
+#include <csignal>
 #include <cstring>
 #include <fcntl.h>
 #include <mutex>
@@ -40,6 +41,9 @@ ProcessResult run_process(const std::vector<std::string>& args, const std::strin
         pid = fork();
     }
     if (pid == 0) {
+        sigset_t none; // the parent may wait for signals in a thread of its own
+        sigemptyset(&none);
+        sigprocmask(SIG_SETMASK, &none, nullptr);
         int null = open("/dev/null", O_RDONLY);
         dup2(null, 0);
         dup2(po[1], 1);
@@ -79,7 +83,7 @@ ProcessResult run_process(const std::vector<std::string>& args, const std::strin
                 --left;
             } else if (k == 0) {
                 out(std::string_view(buf.data(), size_t(n)));
-            } else if (r.errors.size() < (1 << 16)) {
+            } else if (r.errors.size() < (1 << 20)) {
                 r.errors.append(buf.data(), size_t(n));
             }
         }

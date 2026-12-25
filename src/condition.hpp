@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Revengesuzuki
+#pragma once
+#include <functional>
+#include <map>
+#include <optional>
+#include <string>
+#include <vector>
+
+// One thing an #if asks of a macro.
+struct Need {
+    enum Op { Defined, Undefined, True, False, Eq, Ne, Lt, Le, Gt, Ge };
+    std::string name;
+    Op op = Defined;
+    long value = 0;
+    bool operator==(const Need&) const = default;
+};
+
+// The state of a macro: not defined, a number, or text that is no number.
+struct MacroState {
+    bool defined = false;
+    std::optional<long> number;
+};
+using MacroTable = std::function<MacroState(const std::string&)>;
+
+bool holds(const Need& n, const MacroState& s);
+
+// The ways to make a condition true (or false), each a list of needs that go
+// together. Parts that cannot be worked out are left out, so the caller has to
+// check with a compiler. Empty when there is no way.
+using Ways = std::vector<std::vector<Need>>;
+Ways solve(const std::string& cond, bool want);
+
+// Every need of a and one of b, without combinations that contradict each other.
+Ways both(const Ways& a, const Ways& b);
+
+// Name to value for the needs, nullopt for "not defined". False if they contradict.
+using Settings = std::map<std::string, std::optional<long>>;
+bool settle(const std::vector<Need>& needs, Settings& out);
+
+// The number in a macro body, following other macros.
+MacroState macro_state(const std::map<std::string, std::string>& bodies, const std::string& name);

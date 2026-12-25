@@ -100,6 +100,7 @@ Analysis analyse(const AnalysisInput& in)
                 r.gaps.push_back("no record from job " + e);
     }
 
+    r.root = root;
     r.project.load(root);
 
     std::map<std::string, std::set<int>> entered;
@@ -169,7 +170,7 @@ Analysis analyse(const AnalysisInput& in)
                 continue;
             }
             auto v = r.project.judge(s, i, origins, on, off);
-            Place place{f, b.line, b.end, "#" + b.kind + (b.cond.empty() ? "" : " " + b.cond), int(b.own.size()), read_by[f]};
+            Place place{f, b.line, b.end, "#" + b.kind + (b.cond.empty() ? "" : " " + b.cond), int(b.own.size()), read_by[f], i};
             for (const Branch& c : s.branches)
                 if (c.line > b.line && c.end <= b.end)
                     place.code_lines += int(c.own.size());
@@ -202,6 +203,7 @@ Analysis analyse(const AnalysisInput& in)
             r.unread.push_back(f);
     }
 
+    r.origins = std::move(origins);
     r.records = records.size();
     r.files = entered.size();
     r.generated = generated.size();

@@ -102,6 +102,30 @@ std::vector<std::string> plain_args(const std::vector<std::string>& in)
     return out;
 }
 
+// Apple's clang takes -arch more than once and compiles for each processor in
+// turn, but it does not preprocess that way. One list of arguments for each.
+std::vector<std::vector<std::string>> split_architectures(const std::vector<std::string>& args)
+{
+    std::vector<std::string> archs;
+    for (size_t i = 1; i + 1 < args.size(); ++i)
+        if (args[i] == "-arch" && std::find(archs.begin(), archs.end(), args[i + 1]) == archs.end())
+            archs.push_back(args[i + 1]);
+    if (archs.size() < 2)
+        return {args};
+    std::vector<std::vector<std::string>> out;
+    for (auto& arch : archs) {
+        std::vector<std::string> one = {args[0], "-arch", arch};
+        for (size_t i = 1; i < args.size(); ++i) {
+            if (args[i] == "-arch")
+                ++i;
+            else
+                one.push_back(args[i]);
+        }
+        out.push_back(std::move(one));
+    }
+    return out;
+}
+
 } // namespace
 
 std::vector<Command> load_commands(const std::string& path)
@@ -151,8 +175,12 @@ std::vector<Command> load_commands(const std::string& path)
             else
                 c.args = plain_args(args);
         }
-        if (known.emplace(c.dir + '\n' + c.problem + '\n' + (c.problem.empty() ? "" : c.file), c.args).second)
-            out.push_back(std::move(c));
+        for (auto& one : split_architectures(c.args)) {
+            Command x = c;
+            x.args = std::move(one);
+            if (known.emplace(x.dir + '\n' + x.problem + '\n' + (x.problem.empty() ? "" : x.file), x.args).second)
+                out.push_back(std::move(x));
+        }
     }
     return out;
 }

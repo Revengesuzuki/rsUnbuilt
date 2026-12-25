@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Revengesuzuki
 #pragma once
 #include <string>
+#include <utility>
 #include <vector>
 
 struct Command {
@@ -10,6 +11,7 @@ struct Command {
     std::vector<std::string> args; // no output file, no warnings, no -c
     std::string problem;           // why it cannot be run, empty if it can
     bool skip = false;             // not C or C++, nothing to record
+    std::vector<std::pair<std::string, std::string>> copied; // original folder and its copy, when run in one
 };
 
 // Reads compile_commands.json. Repeated commands are merged.

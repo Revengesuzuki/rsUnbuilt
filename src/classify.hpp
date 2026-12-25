@@ -44,8 +44,11 @@ public:
     // file:line where the option is offered or gets its default, empty if nowhere
     std::string declared(const std::string& macro) const;
 
-private:
+    // compared: the macro is read as a number
     Kind macro_kind(const std::string& m, const std::map<std::string, int>& origins, bool compared) const;
+    bool has_default(const std::string& m) const { return defaults_.count(m) != 0; }
+
+private:
     void read_build_file(const std::string& rel, const std::string& text);
 
     std::set<std::string> tested_;
@@ -56,6 +59,9 @@ private:
     std::set<std::string> configured_;            // #cmakedefine X, or #undef X in a template
     std::set<std::string> in_code_;               // used outside directives
 };
+
+// #ifndef X whose first line of its own is #define X
+bool header_guard(const Scan& s, const Branch& b);
 
 // Notes which single options the entered branches prove to be on or off in some job.
 void learn_states(const Scan& s, std::set<std::string>& on, std::set<std::string>& off);

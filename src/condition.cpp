@@ -1,0 +1,334 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Revengesuzuki
+#include "condition.hpp"
+#include "scan.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <cstdlib>
+#include <memory>
+
+bool holds(const Need& n, const MacroState& s)
+{
+    if (n.op == Need::Defined || n.op == Need::Undefined)
+        return s.defined == (n.op == Need::Defined);
+    if (s.defined && !s.number)
+        return false; // unknown, better ask for it
+    const long v = s.defined ? *s.number : 0;
+    switch (n.op) {
+    case Need::True: return v != 0;
+    case Need::False: return v == 0;
+    case Need::Eq: return v == n.value;
+    case Need::Ne: return v != n.value;
+    case Need::Lt: return v < n.value;
+    case Need::Le: return v <= n.value;
+    case Need::Gt: return v > n.value;
+    case Need::Ge: return v >= n.value;
+    default: return false;
+    }
+}
+
+namespace {
+
+constexpr size_t most_ways = 16;
+
+struct Node {
+    enum Type { Unknown, Number, Name, IsDefined, Not, And, Or, Compare } type = Unknown;
+    long value = 0;
+    std::string text; // the name, or the comparison
+    std::unique_ptr<Node> a, b;
+};
+using Tree = std::unique_ptr<Node>;
+
+Tree make(Node::Type t, Tree a = nullptr, Tree b = nullptr)
+{
+    auto n = std::make_unique<Node>();
+    n->type = t;
+    n->a = std::move(a);
+    n->b = std::move(b);
+    return n;
+}
+
+class Parser {
+public:
+    explicit Parser(const std::string& s)
+    {
+        for (size_t i = 0; i < s.size();) {
+            if (std::isspace(static_cast<unsigned char>(s[i]))) {
+                ++i;
+            } else if (is_word(s[i])) {
+                size_t b = i;
+                while (i < s.size() && (is_word(s[i]) || s[i] == '\''))
+                    ++i;
+                t_.push_back(s.substr(b, i - b));
+            } else {
+                static const char* const two[] = {"&&", "||", "==", "!=", "<=", ">=", "<<", ">>"};
+                size_t n = 1;
+                for (const char* p : two)
+                    if (s.compare(i, 2, p) == 0)
+                        n = 2;
+                t_.push_back(s.substr(i, n));
+                i += n;
+            }
+        }
+    }
+
+    Tree parse()
+    {
+        Tree n = binary(0);
+        return p_ == t_.size() ? std::move(n) : make(Node::Unknown);
+    }
+
+private:
+    std::vector<std::string> t_;
+    size_t p_ = 0;
+    int depth_ = 0;
+
+    const std::string& peek() const
+    {
+        static const std::string end;
+        return p_ < t_.size() ? t_[p_] : end;
+    }
+
+    static int level(const std::string& op)
+    {
+        static const std::vector<std::vector<std::string>> levels = {
+            {"?"}, {"||"}, {"&&"}, {"|"}, {"^"}, {"&"}, {"==", "!="}, {"<", ">", "<=", ">="}, {"<<", ">>"}, {"+", "-"}, {"*", "/", "%"}};
+        for (size_t i = 0; i < levels.size(); ++i)
+            if (std::find(levels[i].begin(), levels[i].end(), op) != levels[i].end())
+                return int(i);
+        return -1;
+    }
+
+    Tree binary(int from)
+    {
+        if (++depth_ > 200)
+            p_ = t_.size();
+        Tree left = unary();
+        for (;;) {
+            const std::string op = peek();
+            const int l = level(op);
+            if (l < from || op.empty())
+                break;
+            ++p_;
+            if (op == "?") {
+                binary(0);
+                if (peek() == ":")
+                    ++p_;
+                binary(0);
+                left = make(Node::Unknown);
+                continue;
+            }
+            Tree right = binary(l + 1);
+            if (op == "&&") {
+                left = make(Node::And, std::move(left), std::move(right));
+            } else if (op == "||") {
+                left = make(Node::Or, std::move(left), std::move(right));
+            } else if (l == 6 || l == 7) {
+                left = make(Node::Compare, std::move(left), std::move(right));
+                left->text = op;
+            } else if (left->type == Node::Number && right->type == Node::Number) {
+                left->value = compute(op, left->value, right->value);
+            } else {
+                left = make(Node::Unknown);
+            }
+        }
+        --depth_;
+        return left;
+    }
+
+    static long compute(const std::string& op, long a, long b)
+    {
+        const auto ua = static_cast<unsigned long>(a), ub = static_cast<unsigned long>(b);
+        if (op == "+") return long(ua + ub);
+        if (op == "-") return long(ua - ub);
+        if (op == "*") return long(ua * ub);
+        if (op == "/") return b > 0 ? a / b : 0;
+        if (op == "%") return b > 0 ? a % b : 0;
+        if (op == "<<") return b >= 0 && b < 63 ? long(ua << ub) : 0;
+        if (op == ">>") return b >= 0 && b < 63 ? long(ua >> ub) : 0;
+        if (op == "&") return a & b;
+        if (op == "|") return a | b;
+        return a ^ b;
+    }
+
+    // f(...), after the name
+    void skip_call()
+    {
+        int open = 0;
+        do {
+            if (peek() == "(") ++open;
+            if (peek() == ")") --open;
+            ++p_;
+        } while (open > 0 && p_ < t_.size());
+    }
+
+    Tree unary()
+    {
+        const std::string w = peek();
+        if (w.empty())
+            return make(Node::Unknown);
+        ++p_;
+        if (w == "!")
+            return make(Node::Not, unary());
+        if (w == "-" || w == "+" || w == "~") {
+            Tree n = unary();
+            if (n->type != Node::Number)
+                return make(Node::Unknown);
+            n->value = w == "-" ? long(0ul - static_cast<unsigned long>(n->value)) : w == "~" ? ~n->value : n->value;
+            return n;
+        }
+        if (w == "(") {
+            Tree n = binary(0);
+            if (peek() == ")")
+                ++p_;
+            return n;
+        }
+        if (w == "defined") {
+            const bool paren = peek() == "(";
+            p_ += paren;
+            Tree n = make(Node::IsDefined);
+            n->text = peek();
+            ++p_;
+            if (paren && peek() == ")")
+                ++p_;
+            return n;
+        }
+        if (std::isdigit(static_cast<unsigned char>(w[0]))) {
+            Tree n = make(Node::Number);
+            std::string digits = w;
+            digits.erase(std::remove(digits.begin(), digits.end(), '\''), digits.end());
+            n->value = long(std::strtoul(digits.c_str(), nullptr, 0));
+            return n;
+        }
+        if (!is_word(w[0]))
+            return make(Node::Unknown);
+        if (peek() == "(") {
+            skip_call();
+            return make(Node::Unknown);
+        }
+        if (w == "true" || w == "false") {
+            Tree n = make(Node::Number);
+            n->value = w == "true";
+            return n;
+        }
+        Tree n = make(Node::Name);
+        n->text = w;
+        return n;
+    }
+};
+
+Ways ways(const Node& n, bool want)
+{
+    const Ways anything = {{}};
+    auto one = [](const std::string& name, Need::Op op, long v = 0) { return Ways{{Need{name, op, v}}}; };
+    auto either = [](Ways a, const Ways& b) {
+        for (auto& w : b)
+            if (a.size() < most_ways)
+                a.push_back(w);
+        return a;
+    };
+    switch (n.type) {
+    case Node::Unknown: return anything;
+    case Node::Number: return (n.value != 0) == want ? anything : Ways{};
+    case Node::Name: return one(n.text, want ? Need::True : Need::False);
+    case Node::IsDefined: return one(n.text, want ? Need::Defined : Need::Undefined);
+    case Node::Not: return ways(*n.a, !want);
+    case Node::And: return want ? both(ways(*n.a, true), ways(*n.b, true)) : either(ways(*n.a, false), ways(*n.b, false));
+    case Node::Or: return want ? either(ways(*n.a, true), ways(*n.b, true)) : both(ways(*n.a, false), ways(*n.b, false));
+    case Node::Compare: break;
+    }
+    static const char* const text[] = {"==", "!=", "<", "<=", ">", ">="};
+    static const Need::Op op[] = {Need::Eq, Need::Ne, Need::Lt, Need::Le, Need::Gt, Need::Ge};
+    static const int mirrored[] = {0, 1, 4, 5, 2, 3}, opposite[] = {1, 0, 5, 4, 3, 2};
+    int k = 0;
+    while (k < 5 && n.text != text[k])
+        ++k;
+    const Node *a = n.a.get(), *b = n.b.get();
+    if (a->type == Node::Number && b->type == Node::Name) {
+        std::swap(a, b);
+        k = mirrored[k];
+    }
+    if (!want)
+        k = opposite[k];
+    if (a->type == Node::Name && b->type == Node::Number)
+        return one(a->text, op[k], b->value);
+    return anything;
+}
+
+} // namespace
+
+Ways solve(const std::string& cond, bool want)
+{
+    return ways(*Parser(cond).parse(), want);
+}
+
+Ways both(const Ways& a, const Ways& b)
+{
+    Ways out;
+    for (auto& x : a)
+        for (auto& y : b) {
+            std::vector<Need> n = x;
+            for (auto& need : y)
+                if (std::find(n.begin(), n.end(), need) == n.end())
+                    n.push_back(need);
+            Settings unused;
+            if (settle(n, unused) && out.size() < most_ways)
+                out.push_back(std::move(n));
+        }
+    return out;
+}
+
+bool settle(const std::vector<Need>& needs, Settings& out)
+{
+    std::map<std::string, std::vector<Need>> by_name;
+    for (auto& n : needs)
+        by_name[n.name].push_back(n);
+    for (auto& [name, list] : by_name) {
+        const bool must = std::any_of(list.begin(), list.end(), [](const Need& n) { return n.op == Need::Defined; });
+        std::vector<std::optional<long>> tries;
+        if (!must)
+            tries.push_back(std::nullopt);
+        for (long v : {1l, 0l})
+            tries.push_back(v);
+        for (auto& n : list)
+            if (n.op >= Need::Eq)
+                for (long d : {0l, 1l, -1l})
+                    tries.push_back(long(static_cast<unsigned long>(n.value) + static_cast<unsigned long>(d)));
+        auto fits = [&](const std::optional<long>& v) {
+            return std::all_of(list.begin(), list.end(), [&](const Need& n) { return holds(n, {v.has_value(), v}); });
+        };
+        auto it = std::find_if(tries.begin(), tries.end(), fits);
+        if (it == tries.end())
+            return false;
+        out[name] = *it;
+    }
+    return true;
+}
+
+MacroState macro_state(const std::map<std::string, std::string>& bodies, const std::string& name)
+{
+    std::string n = name;
+    for (int depth = 0; depth < 8; ++depth) {
+        auto it = bodies.find(n);
+        if (it == bodies.end())
+            return depth ? MacroState{true, 0} : MacroState{};
+        std::string t = it->second;
+        while (t.size() > 1 && t.front() == '(' && t.back() == ')')
+            t = t.substr(1, t.size() - 2);
+        while (!t.empty() && t.back() == ' ')
+            t.pop_back();
+        if (t.empty())
+            return {true, std::nullopt};
+        char* end = nullptr;
+        const long v = long(std::strtoul(t.c_str(), &end, 0));
+        while (*end == 'u' || *end == 'U' || *end == 'l' || *end == 'L')
+            ++end;
+        if (std::isdigit(static_cast<unsigned char>(t[0])) || t[0] == '-')
+            return {true, *end ? std::nullopt : std::optional<long>(v)};
+        if (!std::all_of(t.begin(), t.end(), is_word))
+            return {true, std::nullopt};
+        n = t;
+    }
+    return {true, std::nullopt};
+}

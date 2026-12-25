@@ -16,6 +16,15 @@ struct Preprocessed {
     std::map<std::string, Lines> files;          // project files, relative to root
     std::unordered_map<std::string, int> macros; // name to Origin bits
     std::string problem;                         // empty if the compiler was happy
+
+    // only when asked for
+    struct Definition {
+        std::string body;
+        std::string file; // canonical, empty for the command line and the compiler
+        int line = 0;
+        bool gone = false; // the last word was an #undef
+    };
+    std::map<std::string, Definition> definitions; // as they are at the end of the file
 };
 
 // Where a macro got its value during a job.
@@ -23,7 +32,10 @@ enum Origin { FromCompiler = 1, FromOutside = 2, FromCommand = 4, FromProject = 
 
 // build is left empty when the project is built inside its source tree.
 Preprocessed preprocess(const Command& c, const std::string& root, const std::string& build,
-                        const std::vector<std::string>& extra = {});
+                        const std::vector<std::string>& extra = {}, bool definitions = false);
+
+// The canonical path of a file that a compiler named. Leads out of a copy.
+std::string real_path(const Command& c, const std::string& file);
 
 // The build folder of a database, or empty if it holds the sources too.
 std::string build_folder(const std::string& database, const std::string& root);

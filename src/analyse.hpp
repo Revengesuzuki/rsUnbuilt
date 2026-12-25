@@ -24,6 +24,7 @@ struct Place {
     std::string text; // the directive as written
     int code_lines = 0;
     int jobs = 0; // that read the file
+    size_t branch = 0; // index in the scan of the file
 };
 
 struct Finding {
@@ -41,12 +42,14 @@ struct Finding {
 
 struct Analysis {
     Project project;
+    std::string root;
     std::vector<std::string> gaps; // every reason why the answer may be wrong
     std::vector<std::pair<std::string, Finding>> findings; // by name, most code first
     std::vector<std::pair<std::string, std::string>> excused; // name and reason
     std::vector<Allowed> allow;
     std::map<Kind, std::vector<std::string>> others;
     std::vector<std::string> unread; // source files that no job compiled
+    std::map<std::string, int> origins; // macro name to Origin bits, from all records
     size_t records = 0, files = 0, branches = 0, built = 0, unproven = 0, allowed_places = 0, generated = 0;
 };
 

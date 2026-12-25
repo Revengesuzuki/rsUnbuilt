@@ -47,21 +47,25 @@ bool platform_name(const std::string& m)
         "aix", "amiga", "amigaos", "android", "atarist", "beos", "bsd", "cygwin", "darwin", "djgpp", "dos", "emscripten",
         "freebsd", "haiku", "hpux", "i386", "linux", "lint", "macintosh", "macos", "macosx", "mingw", "mingw32", "mips", "msdos",
         "msvc", "netbsd", "next", "openbsd", "os2", "os400", "osx", "qnx", "rc_invoked", "riscos", "sgi", "solaris", "sparc", "sun",
-        "sunos", "sunos4", "sunos5", "svr4", "swig", "symbian", "ultrix", "unix", "vax", "vms", "vxworks", "watcom", "win16", "win32", "win64", "wince",
+        "sunos", "sunos4", "sunos5", "svr4", "swig", "symbian", "ultrix", "under_ce", "unix", "vax", "vms", "vxworks", "watcom", "win16", "win32", "win64", "wince",
         "windows", "winrt"};
     std::string l = lower(m);
     if (names.count(l) || starts(m, "TARGET_OS_") || starts(m, "TARGET_CPU_") || starts(m, "WINAPI_"))
         return true;
     // AIX_CC, PROJECT_UNIX_OPENBSD, SENDFILE_IS_MACOSX: the platform is the first or last word
     static const std::set<std::string> words = {
+        "aarch64", "arm", "arm64", "armv7", "armv8", "loongarch", "mips", "neon", "power8", "power9", "powerpc", "ppc", "ppc32", "ppc64",
+        "riscv", "s390", "s390x", "sparc", "sparc64", "esp32", "espidf", "stm32",
         "aix", "android", "bsd", "cygwin", "darwin", "emscripten", "freebsd", "haiku", "hpux", "linux", "macos", "macosx",
         "mingw", "msvc", "netbsd", "openbsd", "osx", "qnx", "solaris", "win32", "win64", "winapi", "wince", "windows"};
     if (words.count(l.substr(0, l.find('_'))) || words.count(l.substr(l.rfind('_') + 1)))
         return true;
-    // FOO_DLL_IMPORT, BUILD_DLL
+    // FOO_DLL_IMPORT, BUILD_DLL, USE_WIN32_IDN
+    static const std::set<std::string> anywhere = {"dll", "win32", "win64", "wince", "winapi", "msvc", "mingw",
+                                                   "aarch64", "loongarch", "powerpc", "ppc32", "ppc64", "riscv", "s390x"};
     for (size_t b = 0; b != l.npos && b < l.size();) {
         size_t e = l.find('_', b);
-        if (l.substr(b, e == l.npos ? e : e - b) == "dll")
+        if (anywhere.count(l.substr(b, e == l.npos ? e : e - b)))
             return true;
         b = e == l.npos ? e : e + 1;
     }
@@ -81,6 +85,24 @@ std::string library_prefix(const std::string& m)
 bool probe_name(const std::string& m)
 {
     return starts(m, "HAVE_") || contains(m, "_HAVE_") || starts(m, "SIZEOF_") || contains(m, "_SIZEOF_") || starts(m, "HAS_") || starts(m, "NEED_");
+}
+
+// FOO_H, foo_hpp, FOO_INCLUDED. NO_STDIO_H and USE_UNISTD_H are switches.
+bool guard_name(const std::string& m)
+{
+    std::string l = lower(m);
+    while (!l.empty() && l.back() == '_')
+        l.pop_back();
+    if (!(l.ends_with("_h") || l.ends_with("_hh") || l.ends_with("_hpp") || l.ends_with("_included")))
+        return false;
+    static const std::set<std::string> verbs = {"no", "use", "with", "without", "enable", "disable", "lacks", "omit", "config", "need", "needs", "have", "has"};
+    for (size_t b = 0; b != l.npos && b < l.size();) {
+        size_t e = l.find('_', b);
+        if (verbs.count(l.substr(b, e == l.npos ? e : e - b)))
+            return false;
+        b = e == l.npos ? e : e + 1;
+    }
+    return true;
 }
 
 // 0x30000000L > X, X >= 3: the macro is read as a number that somebody else sets.
@@ -262,8 +284,13 @@ void Project::load(const std::string& root)
                         for (auto& w : identifiers(x.cond))
                             computed |= platform_name(w) || probe_name(w);
             }
+            // an include guard: #ifndef X, #define X and then the whole header
+            const int in = owner[i + 1];
+            const bool guards = in >= 0 && rest.substr(n).empty() && negated(s.branches[size_t(in)]) && identifiers(s.branches[size_t(in)].cond) == std::vector<std::string>{m}
+                && !s.branches[size_t(in)].own.empty() && s.branches[size_t(in)].own[0] == int(i) + 1
+                && (guard_name(m) || s.branches[size_t(in)].end - s.branches[size_t(in)].line > 20);
             // a function-like macro is not a switch
-            if (guarded && !computed && !(n < rest.size() && rest[n] == '('))
+            if (guarded && !computed && !guards && !(n < rest.size() && rest[n] == '('))
                 defaults_.emplace(m, rel + ":" + std::to_string(i + 1));
             else
                 fixed_.insert(m);
@@ -315,7 +342,7 @@ Kind Project::macro_kind(const std::string& m, const std::map<std::string, int>&
         return Kind::Derived;
     // Nobody in the project defines it. Its value is used, so it is a constant
     // or a hook from somewhere else. A name that is only tested is a switch.
-    if (compared || in_code_.count(m))
+    if (compared || in_code_.count(m) || guard_name(m))
         return Kind::External;
     // OPENSSL_VERSION_NUMBER came from a system header, so OPENSSL_NO_RSA would too
     if (const std::string p = library_prefix(m); !p.empty())
@@ -325,9 +352,6 @@ Kind Project::macro_kind(const std::string& m, const std::map<std::string, int>&
     return Kind::Option;
 }
 
-namespace {
-
-// #ifndef X whose first line of its own is #define X
 bool header_guard(const Scan& s, const Branch& b)
 {
     if (!negated(b) || b.own.empty())
@@ -338,8 +362,6 @@ bool header_guard(const Scan& s, const Branch& b)
     auto tested = identifiers(b.cond), defined = identifiers(rest);
     return tested.size() == 1 && defined.size() == 1 && tested[0] == defined[0];
 }
-
-} // namespace
 
 Project::Verdict Project::judge(const Scan& s, size_t index, const std::map<std::string, int>& origins,
                                 const std::set<std::string>& on, const std::set<std::string>& off) const
