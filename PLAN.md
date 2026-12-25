@@ -1,0 +1,48 @@
+# Plan
+
+rsUnbuilt answers one question about a C or C++ project: which of its build
+options has no CI job ever compiled?
+
+## How it works
+
+A compile_commands.json file lists commands, but it does not hold the macros a
+compiler defines by itself or the system headers of the machine it came from.
+Merging those files on one machine therefore gives wrong answers. So the work
+is split:
+
+1. `rsunbuilt record` runs inside each CI job. It asks that job's own compiler
+   to preprocess every file and writes down which `#if` branches were entered.
+2. `rsunbuilt report` reads the records of all jobs and lists the options whose
+   code no job entered.
+
+## Exit codes
+
+| Code | Meaning |
+|------|---------|
+| 0 | every job was recorded in full and no unlisted option was found |
+| 1 | at least one option is never built |
+| 2 | a record is missing or incomplete, or the command was wrong |
+
+Code 2 wins over code 1. A missing job may be the one that builds the option.
+
+## Dates
+
+| Until | Work |
+|-------|------|
+| 10 January 2027 | first version: `record`, `report`, allow list, GitHub Action, GCC and Clang |
+| 20 January 2027 | `try`: switch a never-built option on and show the errors inside its own branches; false alarms measured on at least 10 projects |
+| 23 January 2027 | last release; from 21 January only checks and bug fixes |
+
+If another tool ships compiler-backed recording and merging before 10 January,
+`try` moves to the front.
+
+## Decisions
+
+- C++20, standard library only. The JSON reader is part of the project.
+- Linux and macOS are the targets. Windows and `cl.exe` are out of the first version.
+- Only options that a person can switch are findings. Branches that depend on
+  the platform, the compiler or a library version are counted and can be
+  listed, but they do not fail the run.
+- An allow list entry needs a reason.
+- Bugs found in other projects are not written down in this repository before
+  their maintainers know about them.
