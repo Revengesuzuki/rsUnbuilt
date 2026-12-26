@@ -108,12 +108,12 @@ If the code does not compile, `try` looks for the reason before it blames you:
 The exit code is 1 for the first two and 2 when the project did not compile
 before anything was changed.
 
-How often is it wrong? We ran it on 45 C and C++ projects that we had not looked
+How often is it wrong? We ran it on 44 C and C++ projects that we had not looked
 at while writing the rules, and read every alarm. The first 25 projects, with 579
 never-built options, gave 23 alarms: 15 real ones, 7 wrong ones and one that we
 could not decide. We changed the rules after that, and the 7 are gone.
 
-The other 20 projects had 433 options and gave 68 alarms, 51 of them wrong. 50 of
+The other 19 projects had 433 options and gave 68 alarms, 51 of them wrong. 50 of
 those come from one project, which keeps its documentation in headers behind
 `#undef X` and `#ifdef X`. The last one was code for a GUI toolkit. `report` does
 not count either of them as an option any more. 10 alarms are in a library that

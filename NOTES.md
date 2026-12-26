@@ -86,7 +86,7 @@ again.
   alarms, 7 of them wrong and one doubtful. After more rules
   (`came_with_default`, `our_type`, the option alone in a line in `uses_value`)
   none of the 7 is left.
-- The first run of the changed rules on 20 others with 433 options gave 68 alarms.
+- The first run of the changed rules on 19 others with 433 options gave 68 alarms.
   50 wrong ones came from one pattern in one project, a header that is only there
   to be read, behind `#undef X` and `#ifdef X` (`only_to_read` in `classify.cpp`).
   One more was wrong, a macro with the version of a library. 10 were known from a
