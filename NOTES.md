@@ -54,13 +54,25 @@ again.
   | other 29, first run | 41 | 30, of which 26 from one generated file |
   | all 59, now | 28 | 3 |
 
+- 0.4.0 was tried on two more groups. The first run on 37 projects with 725
+  options gave 55 alarms, 24 of them wrong, 15 of those from one project whose
+  options are named after the function that they promise. Four rules came out of
+  it: `promised` and `left_to_user` in `try.cpp`, `d3d` as a sign of Windows, and
+  two more texts in `missing_names`. Now there are 34 and 3 are wrong. The first
+  run of the changed rules on 16 other projects with 438 options gave 29, 2 of
+  them wrong.
 - 11 options that are known to be broken, in 9 projects, are kept as a check.
   All 11 are still found.
 - Time on two cores, 0.2.0 and then 0.3.0: 9 min 36 s and 3 min 17 s for a
-  project with 519 options, 11 min 38 s and 8 min 45 s for the largest one. That
-  one has 1,183 options now, 163 more than the mistake above let through. For
-  the same 1,020 options the compiler is started 7,000 times, before it was
-  14,000.
+  project with 519 options, 11 min 38 s and 8 min 45 s for the largest one.
+- The largest one again, 0.4.0, on another machine and with a log of every
+  compiler call: 9 min 22 s before the work on speed, 6 min 36 s after it, with
+  the same result for all but 4 of 1,183 options. It is 4,580 full compiles
+  instead of 6,150. What helped: a command whose branches were already entered is
+  not compiled again for the next attempt, equal questions of different options
+  are answered once, and a candidate is stopped when the errors that it should
+  take away come back. The search for a second option is a third of the compiler
+  time now. The rest is one compile for each file that holds the option.
 
 ## Things that surprised us
 
@@ -88,12 +100,19 @@ again.
   memory. `posix_spawn` does not.
 - Clang does not know `-fno-diagnostics-show-caret`. Run the tests with both.
 
+- `__has_include` and its like are answered by GCC but never printed as a
+  `#define`. A record without them does not say that they are missing.
+- Most options that could not be tried stood behind an arm that something
+  computes. Some are out of reach on this platform and are no findings now. The
+  others open when the line that computes the winner is avoided or changed.
+
 ## Next
 
-1. Options that are never entered because another option of the same chain wins
-   and is computed, 8 in the 20 projects.
-2. The time of `try` is now nearly all compiler time, one or two full compiles
-   for each option.
+1. `NOT TRIED` is down from 48 to 20 options in 107 projects. What is left needs
+   another compiler, or the project sets the macro for a header of somebody else.
+2. Known wrong alarms: a macro that only a configure script defines, a user
+   macro that has an empty default in another branch, a library without an
+   `#include`.
 3. From 21 January only checks and bug fixes. Last release 23 January 2027.
 
 ## Making a release

@@ -52,8 +52,14 @@ If another tool ships compiler-backed recording and merging before 10 January,
 - `try` may add a second option to explain an error, never to claim that the
   first one works. It has to keep the compiler inside the same branches.
 - A header that beats the command line is changed in a copy made of symbolic
-  links, never in the project. Only headers, a source file that defines a macro
-  uses it for itself.
+  links, never in the project. A source file that defines a macro uses it for
+  itself, so it is changed only when the macro has one line there and no other
+  file reads it.
+- A branch is no finding when every job takes an earlier arm of its chain, or is
+  shut out by an inner condition, because of the platform alone. One option in
+  such a condition is enough to keep the finding.
+- An option that promises something by its name (`FUNCTION_mul_add`,
+  `X_HAS_Y`) gives no alarm when that very thing is missing.
 - A name that nobody defines is an alarm unless something says where it comes
   from: the first word of the name in system headers, in an `#include` of a
   library or in the option itself, or a comment that tells the user to define

@@ -25,7 +25,7 @@ not entered, platform or compiler: 1
 1 option never built
 ```
 
-This is version 0.3.0. Expect rough edges.
+This is version 0.4.0. Expect rough edges.
 
 ## Three commands
 
@@ -80,8 +80,9 @@ got into the branch. Where it cannot get in, the option is listed as
 Some projects set their options in a header, and that header wins over the
 command line. Then `try` makes a copy of the project out of symbolic links in
 the folder for temporary files, changes the one line there and compiles the
-copy. The output says so (`in a copy of config.h:12`). Your files are not
-touched and the copy is removed at the end.
+copy. The output says so (`in a copy of config.h:12`). It does the same with a
+single `#define` or `#undef` in a source file when only that file reads the
+macro. Your files are not touched and the copy is removed at the end.
 
 If the code does not compile, `try` looks for the reason before it blames you:
 
@@ -89,25 +90,23 @@ If the code does not compile, `try` looks for the reason before it blames you:
 |---|---|
 | `DOES NOT COMPILE, errors inside code ...` | nothing explained the error away |
 | `DOES NOT COMPILE, uses a name that this project never defines` | could be a bug, a header or a `-D` that you have to supply, or a library |
-| `needs a second option, compiles with both` | it found the option that guards what was missing |
-| `asks for something else` | a header, a value, a newer language standard, your own `#error`, or a name that one of your comments tells the user to define |
+| `needs a second option, compiles with both` | it found the option that guards what was missing, or another one that has to be off (`with -UWITH_GNUTLS`) |
+| `asks for something else` | a header, a value, a newer language standard, your own `#error`, a name that one of your comments tells the user to define, or a function that the option's own name promises |
 | `written for another platform, a compiler or a library` | uses a type, a member or a name from somewhere else |
 | `errors in other code` | the errors are outside the option's own code, or two files define the same thing |
 
 The exit code is 1 for the first two and 2 when the project did not compile
 before anything was changed.
 
-How often is it wrong? We ran it on 59 C and C++ projects that we had not
-looked at while writing the rules, with 918 never-built options, and read every
-alarm. Under the first heading there were 17, and 16 of them were real: the
-code uses something that the project has renamed, removed or never had. Under
-the second there were 11, and 9 of those were real. The other 2 needed a
-library that we did not have.
+How often is it wrong? We ran this version on 16 C and C++ projects that we had
+not looked at while writing the rules, with 438 never-built options. It raised
+29 alarms, 22 of them in one project, and we read every one. 27 were real: the
+code uses something that the project has renamed, removed or never included. The
+other 2 needed a value that only the project's configure script supplies.
 
-That is the result after repairs, so it is not a clean test. The first run on 30
-of these projects gave 27 alarms, 8 of them wrong. With the rules changed, the
-first run on the other 29 gave 41, 30 of them wrong. 26 of those came from one
-generated file, and such files are now recognised.
+The run before that, on 37 other projects, gave 55 alarms with 24 wrong ones. We
+changed the rules after it, and now those projects give 34 alarms, 3 of them
+wrong. Your project may well hold a pattern that we have not met yet.
 
 `action.yml` wraps all three commands and moves the records between jobs. On
 64-bit Intel Linux it downloads the program from the release and checks its
@@ -139,6 +138,9 @@ and never set. These are not options, and the report only counts them:
 * macros from a compiler, an operating system, a processor or a system header
 * results of configure checks such as `HAVE_POLL`
 * macros the source sets from other conditions
+* branches behind an earlier arm of the same `#if` that this platform always
+  takes, such as `#elif defined(USE_TINY)` after `#if defined(__linux__)` when
+  all jobs run on Linux
 * `#if 0`, its old spelling `#ifdef notdef`, and blocks that exist for a
   documentation tool
 
