@@ -37,6 +37,7 @@ public:
     const std::vector<Site>& definitions(const std::string& name);
     // the #define lines of a macro
     const std::vector<Site>& defines(const std::string& macro);
+    const std::vector<Site>& undefs(const std::string& macro);
     // the arms of all chains whose condition reads a macro
     struct Arm {
         const std::string* file;
@@ -80,7 +81,8 @@ private:
     std::unordered_map<std::string, std::pair<int, int>> families_;
     std::once_flag read_names_, read_includes_, read_defines_, read_tests_;
     std::unordered_map<std::string, std::vector<Arm>> tests_;
-    std::map<std::string, std::vector<Site>> defines_;
+    std::map<std::string, std::vector<Site>> defines_, undefs_;
+    void read_defines();
     std::map<std::string, std::vector<Site>> includes_;
     std::set<std::string> libraries_; // words in the names of included files from elsewhere
     void read_includes();

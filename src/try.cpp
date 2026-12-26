@@ -353,7 +353,7 @@ private:
                 });
             });
             if (!chosen_.empty())
-                keep(r, attempt(s));
+                keep(r, loose_ ? excuse(attempt(s)) : attempt(s));
             chosen_ = all;
         };
         // the plainest way first, then what is left
@@ -381,6 +381,29 @@ private:
                 if (entered_.empty())
                     go(s);
         }
+        if (entered_.empty()) { // a source file sets the macro, for a header that it includes or as its own default
+            loose_ = true;
+            done.clear();
+            collect(false);
+            for (auto& [p, s] : todo)
+                if (entered_.empty())
+                    go(s);
+            loose_ = false;
+        }
+    }
+
+    // The project made up its mind there, so errors are no alarm.
+    Attempt excuse(Attempt a) const
+    {
+        if (a.state == State::NotEntered || a.state == State::Compiles || a.state == State::NeedsMore)
+            return a;
+        a.state = State::Refused;
+        for (auto& [at, x] : redefined_)
+            if (!header(at.file)) {
+                a.errors.insert(a.errors.begin(), x.first + " is set by " + at.file.substr(f_.root.size() + 1) + ":" + std::to_string(at.line));
+                break;
+            }
+        return a;
     }
 
     static constexpr size_t most_others = 2, most_attempts = 6, most_candidates = 12, most_rounds = 5;
@@ -397,6 +420,7 @@ private:
     std::unique_ptr<Mirror> mirror_;
     std::set<const Place*> entered_;
     std::set<const Place*> settled_; // entered by an earlier attempt
+    bool loose_ = false; // any line of a source file may be changed
 
     const Scan& scan(const Place& p) const { return f_.a.project.sources.at(p.file); }
 
@@ -520,14 +544,28 @@ private:
         return out;
     }
 
-    // The needs of a branch and of the branches around it.
+    // Does an arm up to this one read a macro that the ways are about?
+    static bool concerns(const Scan& s, const Branch& b, const Ways& w)
+    {
+        std::set<std::string> names;
+        for (auto& way : w)
+            for (const Need& n : way)
+                names.insert(n.name);
+        return std::any_of(s.branches.begin(), s.branches.end(), [&](const Branch& x) {
+            const auto ids = identifiers(x.cond);
+            return x.chain == b.chain && x.line <= b.line && std::any_of(ids.begin(), ids.end(), [&](auto& n) { return names.count(n) != 0; });
+        });
+    }
+
+    // The needs of a branch and of the branches around it. An entered one can
+    // close again when a macro in its own condition changes.
     Ways path(const Scan& s, int branch, int depth)
     {
         const MacroTable now = table(bodies_);
         Ways w = {{}};
         for (int i = branch; i >= 0; i = s.branches[size_t(i)].parent) {
             const Branch& b = s.branches[size_t(i)];
-            if (i != branch && (b.entered || header_guard(s, b)))
+            if (i != branch && (header_guard(s, b) || (b.entered && !concerns(s, b, w))))
                 continue;
             for (const Branch& x : s.branches) {
                 if (x.chain != b.chain || x.line > b.line || x.kind == "else")
@@ -545,10 +583,17 @@ private:
             for (const Need& n : way) {
                 Ways origin;
                 if ((n.op == Need::Undefined || n.op == Need::False) && !holds(n, now(n.name))) {
-                    origin = kept_off(n);
+                    origin = left_alone(n, names_.defines(n.name));
                     for (auto& o : origin)
                         o.push_back(n);
                     origin.insert(origin.begin(), {n}); // or change the line
+                }
+                if (n.op != Need::Undefined && !holds(n, {}) && std::find(names.begin(), names.end(), n.name) != names.end()) {
+                    // #if defined(X) && !defined(Y), #undef X
+                    origin = left_alone(n, names_.undefs(n.name));
+                    for (auto& o : origin)
+                        o.push_back(n);
+                    origin.insert(origin.begin(), {n});
                 }
                 if ((n.op == Need::Defined || n.op == Need::True) && !holds(n, now(n.name)) && std::find(names.begin(), names.end(), n.name) == names.end()
                     && f_.a.project.macro_kind(n.name, f_.a.origins, false) == Kind::Derived)
@@ -561,6 +606,8 @@ private:
                             if (origin.size() < 4)
                                 origin.push_back(o);
                     }
+                if (!possible(origin))
+                    origin.clear(); // only another platform sets it, but it can be set
                 Ways next = both(here, origin.empty() ? Ways{{n}} : origin);
                 if (next.empty())
                     next = both(here, {{n}});
@@ -573,16 +620,20 @@ private:
         return out;
     }
 
-    // The ways to stay out of every branch that sets the macro now. None if one
-    // of the lines stands in the open.
-    Ways kept_off(const Need& n)
+    // The ways to stay out of every branch that sets the macro, or takes it
+    // away, now or when it has the value that is needed. None if one of the
+    // lines stands in the open.
+    Ways left_alone(const Need& n, const std::vector<Site>& sites)
     {
         Ways out = {{}};
         size_t lines = 0;
-        for (const Site& d : names_.defines(n.name)) {
+        for (const Site& d : sites) {
             const Scan& s = f_.a.project.sources.at(d.file);
             const int b = Names::branch_at(s, d.line);
-            if (b >= 0 && !s.branches[size_t(b)].entered)
+            bool about = false;
+            for (int i = b; i >= 0 && !about; i = s.branches[size_t(i)].parent)
+                about = concerns(s, s.branches[size_t(i)], {{n}});
+            if (b >= 0 && !s.branches[size_t(b)].entered && !(about && read_.count(d.file)))
                 continue;
             Ways one;
             for (int i = b; i >= 0; i = s.branches[size_t(i)].parent)
@@ -793,23 +844,29 @@ private:
     }
 
     // A source file that defines a macro does it for the headers that follow.
-    // But a single #define or #undef, for #ifs that follow in the same file and
-    // nowhere else, is a switch that is meant to be changed there.
+    // But a single #define or #undef, for #ifs that follow in the same file, is
+    // a switch that is meant to be changed there. Other source files may have
+    // the same line for themselves.
     bool may_change(const Site& at, const std::string& macro)
     {
         if (header(at.file))
             return true;
         if (at.file.rfind(f_.root + "/", 0) != 0)
             return false;
+        if (loose_)
+            return true;
         const std::string file = at.file.substr(f_.root.size() + 1);
         const auto s = f_.a.project.sources.find(file);
         if (s == f_.a.project.sources.end())
             return false;
+        auto apart = [&](const std::string& other) { return other != file && (!read_.count(other) || (!header(other) && names_.includes(other).empty())); };
         for (const Site& d : names_.defines(macro))
-            if (d.file != file || d.line != at.line)
+            if (!apart(d.file) && (d.file != file || d.line != at.line))
                 return false;
         const auto& tests = names_.tests(macro);
-        return std::all_of(tests.begin(), tests.end(), [&](auto& t) { return *t.file == file && t.branch->line > at.line; });
+        return std::all_of(tests.begin(), tests.end(), [&](auto& t) {
+            return apart(*t.file) || (*t.file == file && t.branch->line > at.line);
+        });
     }
 
     bool redefine(const std::string& file, int line, const std::string& macro, std::optional<long> value, std::set<std::string>& where)
@@ -932,6 +989,7 @@ private:
     {
         Attempt a;
         hint_.clear();
+        outside_.clear();
         a.flags = describe(s, s, l);
         if (l.errors.empty()) {
             a.state = l.places.empty() ? State::NotEntered : State::Compiles;
@@ -967,7 +1025,7 @@ private:
         else
             for (size_t k = 0; k < l.starts.size(); ++k)
                 a.state = std::max(a.state, weigh(s, l, l.starts[k], k + 1 < l.starts.size() ? l.starts[k + 1] : l.errors.size()));
-        if ((a.state == State::Unnamed && foreign_company(l)) || ((a.state == State::Unnamed || a.state == State::Broken) && names_other_system()))
+        if ((a.state == State::Unnamed && (foreign_company(l) || own_platform())) || ((a.state == State::Unnamed || a.state == State::Broken) && names_other_system()))
             a.state = State::Foreign;
         if (a.state == State::Unnamed && std::any_of(l.errors.begin(), l.errors.end(), [&](auto& e) { return asks_for_file(e.text) && !our_folder(e.text); }))
             a.state = State::Refused; // the names are in that file
@@ -1008,8 +1066,10 @@ private:
                 continue;
             State now = State::Broken;
             const Missing m = missing_names(e.text);
-            if (uses_value(s, e) || compiler_word(e.text))
+            if (uses_value(s, e) || compiler_word(e.text) || wants_flag(e.text) || instead_of_option(m.names.empty() ? word_before(e.text) : m.names[0]))
                 now = State::Refused;
+            else if (microsoft_line(e))
+                now = State::Foreign;
             else if (!e.earlier.empty() && (e.earlier != e.file || renames(e)))
                 now = State::Elsewhere;
             else if (first == State::NotEntered && !m.names.empty() && m.owner.empty() && promised(m.names[0]))
@@ -1021,8 +1081,15 @@ private:
                 if (const Site& d = names_.documented(m.names[0]); now == State::Unnamed && d.line) {
                     now = State::Refused;
                     hint_ = m.names[0] + " is for you to define, see the comment in " + d.file + ":" + std::to_string(d.line);
+                } else if (now == State::Unnamed && f_.a.project.configured(m.names[0]) && !f_.a.origins.count(m.names[0])) {
+                    now = State::Refused;
+                    hint_ = m.names[0] + " is set by the configure script";
                 }
             }
+            else if (!m.names.empty() && taken_from_outside(m.names[0], e))
+                now = State::Foreign;
+            else if (!m.names.empty() && default_taken_away(m.names[0]))
+                now = State::Refused;
             else if (!m.names.empty() && other_header(m.names[0], l))
                 now = State::Refused;
             else if (!m.names.empty() && left_to_user(m.names[0], e, l))
@@ -1103,13 +1170,94 @@ private:
         });
     }
 
+    // "exception handling disabled, use '-fexceptions' to enable"
+    static bool wants_flag(const std::string& error) { return error.find("use '-f") != error.npos || error.find("exceptions disabled") != error.npos; }
+
+    static std::string word_before(const std::string& error)
+    {
+        const size_t b = error.rfind("before '");
+        return b == error.npos ? std::string() : error.substr(b + 8, error.find('\'', b + 8) - b - 8);
+    }
+
+    // #if !defined(GENERIC) && !defined(FIELDS), #define GENERIC: the project
+    // knows two ways, and who switches GENERIC off has to define FIELDS.
+    bool instead_of_option(const std::string& name)
+    {
+        const std::vector<std::string> options = option_names();
+        for (const Names::Arm& t : names_.tests(name))
+            for (auto& w : identifiers(t.branch->cond))
+                if (w != name && std::find(options.begin(), options.end(), w) != options.end()) {
+                    hint_ = name + " is for you to define, see " + *t.file + ":" + std::to_string(t.branch->line);
+                    return true;
+                }
+        return false;
+    }
+
+    // #ifndef CUSTOM, #define LIMIT 1, and a comment that says to define LIMIT.
+    bool default_taken_away(const std::string& name)
+    {
+        const std::vector<std::string> options = option_names();
+        const auto& all = names_.defines(name);
+        const bool gone = !all.empty() && std::all_of(all.begin(), all.end(), [&](const Site& d) {
+            const Scan& s = f_.a.project.sources.at(d.file);
+            for (int b = Names::branch_at(s, d.line); b >= 0; b = s.branches[size_t(b)].parent)
+                for (auto& w : identifiers(s.branches[size_t(b)].cond))
+                    if (std::find(options.begin(), options.end(), w) != options.end())
+                        return true;
+            return false;
+        });
+        if (!gone)
+            return false;
+        const Site& d = names_.documented(name);
+        if (d.line)
+            hint_ = name + " is for you to define, see the comment in " + d.file + ":" + std::to_string(d.line);
+        return d.line != 0;
+    }
+
+    // __declspec(align(16)): "align" is not declared, but the line is for
+    // Microsoft's compiler.
+    bool microsoft_line(const CompilerError& e)
+    {
+        auto it = f_.a.project.sources.find(e.file);
+        if (it == f_.a.project.sources.end() || e.line < 1 || size_t(e.line) > it->second.lines.size())
+            return false;
+        const auto ids = identifiers(it->second.lines[size_t(e.line) - 1]);
+        return std::any_of(ids.begin(), ids.end(), [&](auto& w) { return (w == "__declspec" || w == "__try" || w == "__except") && names_.defines(w).empty(); });
+    }
+
+    // using ::RE; where another arm of the same #if defines RE: this arm wants
+    // it from somewhere else.
+    bool taken_from_outside(const std::string& name, const CompilerError& e)
+    {
+        auto it = f_.a.project.sources.find(e.file);
+        if (it == f_.a.project.sources.end() || e.line < 1 || size_t(e.line) > it->second.lines.size())
+            return false;
+        const Scan& s = it->second;
+        const std::string& l = s.lines[size_t(e.line) - 1];
+        if (outside_.count(name))
+            return true;
+        if (l.find("::" + name) == l.npos || identifiers(l) != std::vector<std::string>{"using", name})
+            return false;
+        const int here = Names::branch_at(s, e.line);
+        const auto& all = names_.definitions(name);
+        const bool found = here >= 0 && std::any_of(all.begin(), all.end(), [&](const Site& d) {
+            if (d.file != e.file)
+                return false;
+            for (int b = Names::branch_at(s, d.line); b >= 0; b = s.branches[size_t(b)].parent)
+                if (b != here && s.branches[size_t(b)].chain == s.branches[size_t(here)].chain)
+                    return true;
+            return false;
+        });
+        if (found)
+            outside_.insert(name);
+        return found;
+    }
+    std::set<std::string> outside_; // what this found, other commands complain about it too
+
     // "expected ';' before '_BitInt'": a word that another compiler knows
     bool compiler_word(const std::string& error)
     {
-        const size_t b = error.rfind("before '");
-        if (b == error.npos)
-            return false;
-        const std::string w = error.substr(b + 8, error.find('\'', b + 8) - b - 8);
+        const std::string w = word_before(error);
         return w.size() > 2 && w[0] == '_' && (w[1] == '_' || std::isupper(static_cast<unsigned char>(w[1]))) && names_.defines(w).empty();
     }
 
@@ -1147,6 +1295,16 @@ private:
             if (systems.count(w) || w.ends_with("mfc") || w.starts_with("d3d")) // Windows has these
                 return true;
         return false;
+    }
+
+    // LIB_PLATFORM_CONSOLE next to LIB_PLATFORM_WINDOWS: a port that is kept elsewhere
+    bool own_platform() const
+    {
+        const std::vector<std::string> options = option_names();
+        return std::any_of(options.begin(), options.end(), [&](auto& o) {
+            const size_t p = o.find("PLATFORM_");
+            return p != o.npos && (p == 0 || o[p - 1] == '_') && f_.a.project.names_platforms(o.substr(0, p + 9));
+        });
     }
 
     std::set<std::string> option_words() const // in small letters

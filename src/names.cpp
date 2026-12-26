@@ -269,23 +269,35 @@ const Site& Names::documented(const std::string& name)
     return documented_.emplace(name, found).first->second;
 }
 
+void Names::read_defines()
+{
+    for (auto& [f, s] : a_.project.sources)
+        for (size_t i = 0; i < s.lines.size(); ++i) {
+            std::string_view rest;
+            const std::string_view d = directive(s.lines[i], &rest);
+            if (d != "define" && d != "undef")
+                continue;
+            size_t n = 0;
+            while (n < rest.size() && is_word(rest[n]))
+                ++n;
+            (d == "define" ? defines_ : undefs_)[std::string(rest.substr(0, n))].push_back({f, int(i) + 1});
+        }
+}
+
 const std::vector<Site>& Names::defines(const std::string& macro)
 {
-    std::call_once(read_defines_, [&] {
-        for (auto& [f, s] : a_.project.sources)
-            for (size_t i = 0; i < s.lines.size(); ++i) {
-                std::string_view rest;
-                if (directive(s.lines[i], &rest) != "define")
-                    continue;
-                size_t n = 0;
-                while (n < rest.size() && is_word(rest[n]))
-                    ++n;
-                defines_[std::string(rest.substr(0, n))].push_back({f, int(i) + 1});
-            }
-    });
+    std::call_once(read_defines_, [&] { read_defines(); });
     static const std::vector<Site> none;
     auto it = defines_.find(macro);
     return it == defines_.end() ? none : it->second;
+}
+
+const std::vector<Site>& Names::undefs(const std::string& macro)
+{
+    std::call_once(read_defines_, [&] { read_defines(); });
+    static const std::vector<Site> none;
+    auto it = undefs_.find(macro);
+    return it == undefs_.end() ? none : it->second;
 }
 
 const std::vector<Names::Arm>& Names::tests(const std::string& macro)

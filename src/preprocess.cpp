@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <atomic>
 #include <filesystem>
+#include <optional>
 #include <thread>
 
 namespace fs = std::filesystem;
@@ -71,6 +72,35 @@ private:
     std::unordered_map<std::string, Place> places_;
     Place now_;
     size_t n_ = 0;
+    bool comment_ = false; // the line starts in a /* comment, compilers leave those in
+
+    // Is a comment open at the end of the line?
+    bool open_comment(std::string_view l) const
+    {
+        bool open = comment_;
+        for (size_t i = 0; (i = l.find(open ? "*/" : "/*", i)) != l.npos;) {
+            if (!open) { // not behind // and not in a literal
+                char quote = 0;
+                for (size_t k = l.rfind("*/", i) == l.npos ? 0 : l.rfind("*/", i) + 2; k < i; ++k) {
+                    if (quote && l[k] == '\\')
+                        ++k;
+                    else if (quote)
+                        quote = l[k] == quote ? 0 : quote;
+                    else if (l[k] == '"' || l[k] == '\'')
+                        quote = l[k];
+                    else if (l[k] == '/' && l[k + 1] == '/')
+                        return false;
+                }
+                if (quote) {
+                    i += 2;
+                    continue;
+                }
+            }
+            open = !open;
+            i += 2;
+        }
+        return open;
+    }
 
     // # 12 "path" 2 3
     bool marker(std::string_view l)
@@ -102,6 +132,7 @@ private:
             it->second = place(path);
         now_ = it->second;
         n_ = n;
+        comment_ = false;
         ++markers;
         // flag 2: back from an include, so the line above was an active #include
         if (now_.lines && n > 1 && l.find(" 2", i) != l.npos)
@@ -115,10 +146,12 @@ private:
             return {nullptr, path.rfind("<command", 0) == 0 ? FromCommand : FromCompiler, {}};
         std::error_code ec;
         std::string s = real_path(command_, path);
-        if (s.rfind(root_ + "/", 0) != 0 || !fs::is_regular_file(s, ec))
+        if (!fs::is_regular_file(s, ec))
             return {nullptr, FromOutside, s};
         if (!build_.empty() && s.rfind(build_ + "/", 0) == 0)
-            return {nullptr, FromProject, s}; // generated
+            return {nullptr, FromProject, s}; // generated, the folder can stand next to the project
+        if (s.rfind(root_ + "/", 0) != 0)
+            return {nullptr, FromOutside, s};
         return {&files[s.substr(root_.size() + 1)], FromProject, s};
     }
 
@@ -132,7 +165,7 @@ private:
         if (i < l.size()) {
             if (now_.lines)
                 mark(*now_.lines, n_);
-            if (l[i] == '#') {
+            if (l[i] == '#' && !comment_) {
                 std::string_view rest;
                 std::string_view d = directive(l, &rest);
                 if (d == "undef" && detailed_)
@@ -153,10 +186,33 @@ private:
                 }
             }
         }
+        comment_ = open_comment(l);
         ++n_;
         ++lines;
     }
 };
+
+// Clang does not print what -D and -U say.
+void add_command_line(const std::vector<std::string>& args, OutputReader& r, bool definitions)
+{
+    std::map<std::string, std::optional<std::string>> last;
+    for (size_t i = 0; i < args.size(); ++i) {
+        const std::string& a = args[i];
+        if (a.size() < 2 || a[0] != '-' || (a[1] != 'D' && a[1] != 'U'))
+            continue;
+        const std::string x = a.size() > 2 ? a.substr(2) : i + 1 < args.size() ? args[++i] : std::string();
+        const size_t e = x.find('=');
+        const std::string name = x.substr(0, std::min(e, x.find('(')));
+        last[name] = a[1] == 'U' ? std::nullopt : std::optional<std::string>(e == x.npos ? "1" : x.substr(e + 1));
+    }
+    for (auto& [name, value] : last) {
+        if (!value)
+            continue;
+        r.macros[name] |= FromCommand;
+        if (definitions)
+            r.definitions.try_emplace(name, Preprocessed::Definition{*value, {}, 0, false});
+    }
+}
 
 std::string first_error(const std::string& text)
 {
@@ -193,6 +249,7 @@ Preprocessed preprocess(const Command& c, const std::string& root, const std::st
         r.problem = first_error(p.errors);
     else if (reader.markers == 0)
         r.problem = "the compiler printed no line markers";
+    add_command_line(args, reader, definitions);
     r.lines = reader.lines;
     r.files = std::move(reader.files);
     r.macros = std::move(reader.macros);

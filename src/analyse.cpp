@@ -48,6 +48,27 @@ std::vector<Allowed> read_allow(const std::string& file)
     return out;
 }
 
+// HAS_BUILTIN(ctz) asks about HAS_BUILTIN, ctz is no macro.
+std::string without_arguments(const std::string& cond)
+{
+    std::string out, word;
+    for (size_t i = 0; i < cond.size(); ++i) {
+        if (cond[i] == '(' && !word.empty() && word != "defined") {
+            for (int depth = 0; i < cond.size(); ++i)
+                if ((depth += cond[i] == '(' ? 1 : cond[i] == ')' ? -1 : 0) == 0)
+                    break;
+            word.clear();
+            continue;
+        }
+        if (is_word(cond[i]))
+            word += cond[i];
+        else if (cond[i] != ' ' || (i + 1 < cond.size() && cond[i + 1] != '('))
+            word.clear();
+        out += cond[i];
+    }
+    return out;
+}
+
 // Would this branch stay closed in the job, whatever options are set? Either
 // the compiler takes an earlier arm because of the platform, or the condition
 // asks for another platform. The answer is the reason, or Option if it can open.
@@ -64,7 +85,7 @@ Kind closed_by(const Project& project, const Scan& s, size_t branch, const std::
         for (const Branch& x : s.branches) {
             if (x.chain != b.chain || !entered.count(x.line))
                 continue;
-            const auto ids = identifiers(x.cond);
+            const auto ids = identifiers(without_arguments(x.cond));
             if (x.line > b.line)
                 open = true; // in another file of the job
             else

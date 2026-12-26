@@ -50,7 +50,9 @@ public:
     // the source works it out from such macros alone.
     bool fixed(const std::string& m, const std::map<std::string, int>& origins, int depth = 0) const;
     bool tested(const std::string& m) const { return tested_.count(m) != 0; } // by any #if
+    bool names_platforms(const std::string& prefix) const; // some tested macro is the prefix and a known platform
     bool has_default(const std::string& m) const { return defaults_.count(m) != 0; }
+    bool configured(const std::string& m) const { return configured_.count(m) != 0 || autoconf_.count(m) != 0; }
 
 private:
     void read_build_file(const std::string& rel, const std::string& text);
@@ -63,6 +65,7 @@ private:
     std::map<std::string, std::set<std::string>> made_by_; // for those, names in the conditions around the lines, "" for a line without any
     std::set<std::string> results_;               // NAME in check_c_source_compiles(... NAME)
     std::set<std::string> configured_;            // #cmakedefine X, or #undef X in a template
+    std::set<std::string> autoconf_;   // AC_DEFINE([X], ...), an option as often as a result
     std::set<std::string> in_code_;               // used outside directives
     std::set<std::string> parts_;                 // #ifdef X, later #undef X in an .inc file: picks a part of it for one #include
 };

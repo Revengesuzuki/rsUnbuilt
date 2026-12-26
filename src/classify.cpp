@@ -44,7 +44,7 @@ bool platform_name(const std::string& m)
     if (starts(m, "__") || (m.size() > 1 && m[0] == '_' && std::isupper(static_cast<unsigned char>(m[1]))))
         return true;
     static const std::set<std::string> names = {
-        "aix", "amiga", "amigaos", "android", "atarist", "beos", "bsd", "cygwin", "darwin", "djgpp", "dos", "emscripten",
+        "aix", "amiga", "amigaos", "android", "applec", "atarist", "beos", "bsd", "cygwin", "darwin", "djgpp", "dos", "emscripten",
         "freebsd", "haiku", "hpux", "i386", "linux", "lint", "macintosh", "macos", "macosx", "mingw", "mingw32", "mips", "msdos",
         "msvc", "netbsd", "next", "openbsd", "os2", "os400", "osx", "qnx", "rc_invoked", "riscos", "sgi", "solaris", "sparc", "sun",
         "sunos", "sunos4", "sunos5", "svr4", "swig", "symbian", "ultrix", "under_ce", "unix", "vax", "vms", "vxworks", "watcom", "win16", "win32", "win64", "wince",
@@ -199,6 +199,15 @@ void Project::read_build_file(const std::string& rel, const std::string& text)
             if (tested_.count(w))
                 offered_.emplace(w, where(i));
             i += 1 + w.size();
+            continue;
+        }
+        if (!cmake && is_word(text[i])) {
+            const std::string w = word_at(i);
+            i += w.size();
+            if (w == "AC_DEFINE" || w == "AC_DEFINE_UNQUOTED")
+                if (const size_t b = text.find_first_not_of("([ \t\n", i); b != text.npos && text[i] == '(')
+                    autoconf_.insert(word_at(b));
+            --i;
             continue;
         }
         if (!cmake || !std::isalpha(static_cast<unsigned char>(text[i])))
@@ -376,6 +385,14 @@ std::string Project::declared(const std::string& m) const
     return {};
 }
 
+bool Project::names_platforms(const std::string& prefix) const
+{
+    for (auto x = tested_.lower_bound(prefix); x != tested_.end() && x->rfind(prefix, 0) == 0; ++x)
+        if (platform_name(*x))
+            return true;
+    return false;
+}
+
 Kind Project::macro_kind(const std::string& m, const std::map<std::string, int>& origins, bool compared) const
 {
     auto o = origins.find(m);
@@ -437,6 +454,18 @@ bool header_guard(const Scan& s, const Branch& b)
     return tested.size() == 1 && defined.size() == 1 && tested[0] == defined[0];
 }
 
+// #ifndef X, #define X my_x, and then my_x itself: nobody switches X off
+static bool supplies(const Scan& s, const Branch& b)
+{
+    if (!negated(b) || b.own.empty())
+        return false;
+    std::string_view rest;
+    if (directive(s.lines[size_t(b.own[0]) - 1], &rest) != "define")
+        return false;
+    const auto tested = identifiers(b.cond), defined = identifiers(rest);
+    return tested.size() == 1 && defined.size() > 1 && tested[0] == defined[0];
+}
+
 Project::Verdict Project::judge(const Scan& s, size_t index, const std::map<std::string, int>& origins,
                                 const std::set<std::string>& on, const std::set<std::string>& off) const
 {
@@ -450,6 +479,8 @@ Project::Verdict Project::judge(const Scan& s, size_t index, const std::map<std:
     }
     if (header_guard(s, b))
         return {Kind::Derived, {}, false};
+    if (supplies(s, b))
+        return {Kind::Fallback, {}, false};
 
     std::vector<const Branch*> tests; // the conditions that decide this arm
     if (b.kind == "else") {
