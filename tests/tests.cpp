@@ -322,6 +322,31 @@ static void test_indented()
     CHECK(o.code == 0);
 }
 
+// GCC cannot keep the macros and count at the same time.
+static void test_counter()
+{
+    Sandbox b;
+    b.write("a.cpp", "#define NOTHING(x)\n#define TWICE(a, b) a b\n"
+                     "#if defined(__COUNTER__) && (__COUNTER__ + 1 == __COUNTER__ + 0)\n#define UNIQUE __COUNTER__\nNOTHING(0)\n#else\n#define UNIQUE __LINE__\n#endif\n"
+                     "#ifdef __cplusplus\n#ifndef QUIET\nNOTHING(1)\n#endif\n#endif\n"
+                     "#ifdef QUIET\nNOTHING(2)\n#endif\n#ifdef LOUD\nint loud;\n#endif\n"
+                     "TWICE(int a =,\n      UNIQUE;)\n"
+                     "#if __COUNTER__ < 0\nNOTHING(3)\n#endif\n"
+                     "#ifndef PLAIN\nNOTHING(4)\n#else\nint plain;\n#endif\n");
+    b.database("one", {"a.cpp"}, "");
+    b.database("two", {"a.cpp"}, "-DPLAIN");
+    CHECK(b.run({"record", "-p", "one", "--job", "one"}).code == 0);
+    auto o = b.run({"report", "one.rsu.json", "--all"});
+    CHECK(o.code == 1 && o.has("3 options never built"));
+    CHECK(o.has("a.cpp:14  #ifdef QUIET") && o.has("a.cpp:17  #ifdef LOUD") && o.has("a.cpp:27  #else"));
+    CHECK(!o.has("a.cpp:3 ") && !o.has("a.cpp:9 ") && !o.has("a.cpp:10 ") && !o.has("a.cpp:25 "));
+    CHECK(o.has("a.cpp:6  #else") && o.has("a.cpp:22  #if"));
+    CHECK(b.run({"record", "-p", "two", "--job", "two"}).code == 0);
+    o = b.run({"report", "two.rsu.json", "--all"});
+    CHECK(o.has("a.cpp:25  #ifndef PLAIN") && !o.has("a.cpp:27 "));
+    CHECK(b.run({"try", "one.rsu.json", "-p", "one"}).code == 0);
+}
+
 static void test_baseline()
 {
     Sandbox b;
@@ -371,6 +396,7 @@ static void test_conditions()
     CHECK(first_way("__has_include(<x.h>) && A") == "A=1");
     CHECK(first_way("(A ? 1 : 2) && B") == "B=1");
     CHECK(first_way("A < -1") == "A=-2");
+    CHECK(first_way("A && A < 1") == "A=-1");
     CHECK(solve("A || B || C", true).size() == 3);
     CHECK(solve("", true).size() == 1);
     CHECK(solve("((((", true).size() == 1);
@@ -497,6 +523,57 @@ static void test_not_ours()
     CHECK(o.has("  PACKED off  (-UPACKED in a copy of b.cpp:31, entered 1 of 1)"));
 }
 
+// Errors that say nothing about the option: another program, half a library, Windows.
+static void test_not_the_option()
+{
+    Sandbox b;
+    b.write("CMakeLists.txt", "option(FRAMEWORK x)\noption(USE_PLUS x)\n");
+    b.write("check.c", "#ifndef FRAMEWORK\nint main(void) { return alone(); }\n#endif\n");
+    b.write("wrap.cpp", "#include \"check.c\"\nint main(void) { return 1; }\n");
+    b.write("third_party/libtiny/include/tiny.h", "int Shrink(int a);\n");
+    b.write("tiny.cpp", "#ifdef WITH_LIBTINY\n#include <tiny.h>\nint tiny = Stretch(1);\n#endif\n"
+                        "#ifdef WITH_OWN\n#include \"own.h\"\nint own = Vanished(1);\n#endif\n"
+                        "#ifdef PLUGIN\nvoid attach(HINSTANCE h) {}\n#endif\n"
+                        "#ifdef TYPO\nvoid detach(misspelt h) {}\n#endif\n"
+                        "#ifdef BREAKS\nvoid breaks() { __asm int 3; }\n#endif\n"
+                        "#ifdef SHADER\nStructuredBuffer<float3> points;\n#endif\n"
+                        "#ifdef STRICT_SIZE\nstatic_assert(sizeof(int) == 1, \"no\");\n#endif\n"
+                        "struct Problem { int code; };\n#include <typeinfo>\n#ifdef TYPES\nconst char* type = typeid(Problem).name();\n#endif\n"
+                        "#ifdef CATCHES\nint catches()\n{\n    try {\n        return 1;\n    } catch (const Problem& problem) {\n        return problem.code;\n    }\n}\n#endif\n");
+    b.write("plus.h", "#if defined(__cplusplus) && !defined(USE_PLUS)\n#define USE_PLUS\n#endif\n#ifdef USE_PLUS\nextern int plus;\n#else\nextern int minus;\n#endif\n");
+    b.write("own.h", "int Present(int a);\n");
+    b.write("api.h", "#ifndef API\n#ifdef AS_STATIC\n#define API static\n#else\n#define API extern\n#endif\n#endif\nAPI int api;\n");
+    for (const char* f : {"one.cpp", "two.cpp", "three.cpp", "four.cpp"}) // more than try looks at
+        b.write(f, "#define API extern\n#include \"api.h\"\n");
+    b.write("open.cpp", "#include \"api.h\"\n#include \"plus.h\"\nint more,\n    and_more,\n    a_lot;\n");
+    b.database("one", {"wrap.cpp", "tiny.cpp", "one.cpp", "two.cpp", "three.cpp", "four.cpp", "open.cpp"}, "-DFRAMEWORK -DUSE_PLUS -fno-exceptions -fno-rtti -Ithird_party/libtiny/include");
+    CHECK(b.run({"record", "-p", "one", "--job", "one"}).code == 0);
+    auto o = b.run({"try", "one.rsu.json", "-p", "one"});
+    CHECK(o.code == 1 && o.has("2 options do not compile"));
+    auto under = [&](const char* title, const char* option) {
+        const size_t w = o.text.find(option), t = w == o.text.npos ? w : o.text.rfind("\n" + std::string(title), w);
+        return t != o.text.npos && o.text.find("\n  ", t + 1) != o.text.npos && [&] {
+            for (size_t l = t + 1; (l = o.text.find('\n', l)) < w; ++l)
+                if (o.text[l + 1] != ' ')
+                    return false; // another title in between
+            return true;
+        }();
+    };
+    o.text = "\n" + o.text;
+    CHECK(under("errors in other code", "  FRAMEWORK off  ("));
+    CHECK(under("written for another platform", "  WITH_LIBTINY  ("));
+    CHECK(under("written for another platform", "  PLUGIN  ("));
+    CHECK(under("DOES NOT COMPILE, uses a name", "  WITH_OWN  ("));
+    CHECK(under("DOES NOT COMPILE, uses a name", "  TYPO  ("));
+    CHECK(under("written for another platform", "  BREAKS  ("));
+    CHECK(under("written for another platform", "  SHADER  ("));
+    CHECK(under("asks for something else", "  STRICT_SIZE  ("));
+    CHECK(under("asks for something else", "  CATCHES  ("));
+    CHECK(under("asks for something else", "  TYPES  ("));
+    CHECK(under("compiles", "  USE_PLUS off  (-UUSE_PLUS in a copy of plus.h:2, entered 1 of 1)"));
+    CHECK(under("compiles", "  AS_STATIC  (-DAS_STATIC, entered 1 of 1)"));
+}
+
 // The build folder stands next to the project and holds its config.h.
 static void test_build_next_door()
 {
@@ -519,7 +596,13 @@ static void test_closed()
                      "#ifdef EXPORTS\n#ifdef _MSC_VER\nint g;\n#elif defined(__has_builtin)\nint h;\n#endif\n#endif\n"
                      "#if defined(LATER) && 0\nint i;\n#endif\n"
                      "#ifdef __GNUC__\n#define KNOWS(x) 1\n#else\n#define KNOWS(x) 0\n#endif\n"
-                     "#if KNOWS(ctz)\nint j;\n#elif defined(BY_COUNTING)\nint k;\n#endif\n");
+                     "#if KNOWS(ctz)\nint j;\n#elif defined(BY_COUNTING)\nint k;\n#endif\n"
+                     "#define ASKS(x) ASKS_FOR(x)\n#define ASKS_FOR(name) KNOWS(__builtin_##name)\n" // no #if tests the second one
+                     "#if ASKS(clz)\nint l;\n#elif defined(BY_GUESSING)\nint m;\n#endif\n"
+                     "#ifndef TASTE\n#define TASTE 1\n#endif\n#define PICK TASTE\n"
+                     "#if PICK\nint n;\n#elif defined(BY_HAND)\nint o;\n#endif\n"             // TASTE can be changed
+                     "#if DUO\nint p;\n#elif DUO && TRIO\nint q;\n#elif defined(TRIO)\nint r;\n#endif\n"
+                     "#ifdef LIB_SVE_WIDTH\nint s = svcntw();\n#endif\n#ifdef LIB_ZEPHYR_PORT\nint t;\n#endif\n#ifdef NOT_NEEDED\nint u;\n#endif\n");
     b.database("one", {"a.cpp"}, "");
     CHECK(b.run({"record", "-p", "one", "--job", "one"}).code == 0);
     auto o = b.run({"report", "one.rsu.json", "--all"});
@@ -528,6 +611,9 @@ static void test_closed()
     CHECK(o.has("EXPORTS  1 branch, 1 line"));
     CHECK(!o.has("LATER  1 branch"));
     CHECK(!o.has("BY_COUNTING  1 branch"));
+    CHECK(!o.has("BY_GUESSING  1 branch") && o.has("BY_HAND  1 branch"));
+    CHECK(!o.has("DUO + TRIO  ") && o.has("DUO  1 branch") && o.has("TRIO  1 branch"));
+    CHECK(!o.has("LIB_SVE_WIDTH  1 branch") && !o.has("LIB_ZEPHYR_PORT  1 branch") && !o.has("NOT_NEEDED  1 branch"));
 }
 
 static void test_try()
@@ -593,12 +679,14 @@ int main()
     test_rule();
     test_run();
     test_indented();
+    test_counter();
     test_baseline();
     test_conditions();
     test_closed();
     test_try();
     test_try_harder();
     test_not_ours();
+    test_not_the_option();
     test_build_next_door();
     test_line_directive();
     if (failed)
