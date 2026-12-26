@@ -58,6 +58,13 @@ If another tool ships compiler-backed recording and merging before 10 January,
 - A branch is no finding when every job takes an earlier arm of its chain, or is
   shut out by an inner condition, because of the platform alone. One option in
   such a condition is enough to keep the finding.
+- An option next to a platform is a finding when the option alone opens the
+  branch, on a platform that some job has. The other parts of the condition have
+  to be true already as far as the records tell. "Off" is only reported when
+  nothing but options is involved.
+- Switches of a build system that only make the compiler write something, or read
+  something that a build leaves behind, are dropped. A precompiled header is
+  replaced by the header.
 - An option that promises something by its name (`FUNCTION_mul_add`,
   `X_HAS_Y`) gives no alarm when that very thing is missing.
 - A line in a source file that sets a macro for an included header is changed

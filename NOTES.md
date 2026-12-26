@@ -75,8 +75,26 @@ again.
   alarms, 7 of them wrong. After six more rules there are 12 and none is wrong.
   The first run of the changed rules on 23 others with 443 options gave 14, 2 of
   them wrong. One of the two is recognised now.
-- 27 options that are known to be broken, in 22 projects, are kept as a check.
-  All 27 are still found.
+- 0.7.0, the same records of 258 projects, 252 of them complete: 6,518 options
+  before, 7,005 now. 516 are new, because an option next to a platform or a passed
+  check counts now (`another_way` in `classify.cpp`). 29 left the report, they are
+  names of platforms and library versions, results of a computation or plain dead
+  code. We read 115 of the new ones, picked at random. About one in ten was the
+  name of a platform, and those names are in the lists now. The new options raise
+  4 alarms, all of them real, and one wrong alarm is gone.
+- The first run of those rules on 25 more projects with 579 options gave 23
+  alarms, 7 of them wrong and one doubtful. After more rules
+  (`came_with_default`, `our_type`, the option alone in a line in `uses_value`)
+  none of the 7 is left.
+- The first run of the changed rules on 20 others with 433 options gave 68 alarms.
+  50 wrong ones came from one pattern in one project, a header that is only there
+  to be read, behind `#undef X` and `#ifdef X` (`only_to_read` in `classify.cpp`).
+  One more was wrong, a macro with the version of a library. 10 were known from a
+  library that is copied into one of the projects. Both wrong patterns are
+  recognised now. No new group was tried after that.
+- `NOT TRIED` holds 28 options in 259 projects.
+- 37 options that are known to be broken, in 32 projects, are kept as a check.
+  All 37 are still found.
 - Time on two cores, 0.2.0 and then 0.3.0: 9 min 36 s and 3 min 17 s for a
   project with 519 options, 11 min 38 s and 8 min 45 s for the largest one.
 - The largest one again, 0.4.0, on another machine and with a log of every
@@ -133,6 +151,26 @@ again.
   around the names, GCC 14 does not. The runner `ubuntu-latest` has GCC 15.2.
 - GCC mentions disabled exceptions once for each file. After that, only the
   name in `catch (error& e)` is unknown.
+- What stops `record` was searched for with the 46,000 C and C++ files of GCC's
+  own test suite, GCC 13 and 14, a part of it also with GCC 15 and Clang 21:
+  which files compile but do not go through `-E -fdirectives-only`? The answers
+  were `__COUNTER__`, `-traditional-cpp`, trigraphs and digraphs, macros that
+  come from `#pragma GCC target` and `optimize`, and a comment with `*\/` in it
+  that is followed by one quote. The last one is a mistake in GCC up to 15.2.
+  All of them go through the full preprocessor now.
+- GCC 13 does not set the macros of `#pragma GCC target` for C++ when it only
+  preprocesses, whatever the options are. GCC 14 does.
+- Build systems were the bigger problem. CMake passes `-fmodule-mapper` and
+  `-fdeps-format` (GCC 14) or `@file.modmap` (Clang) with each C++20 file when
+  the project asks for CMake 3.28, and none of it goes together with `-E`. With
+  Clang it makes precompiled headers with `-Xclang -emit-pch`, which wins over
+  `-E`. Up to 0.6.0 such projects could not be recorded at all. Meson uses the
+  precompiled file itself, and that hides the branches of the header.
+- `--coverage`, `-ftime-trace`, `-fstack-usage`, `-fdump-...` and a few more write
+  a file even with `-E` or `-fsyntax-only`. They are dropped, `try` left `.gcno`
+  files behind before.
+- Clang does not print its own macros when it gets `-fdirectives-only`.
+  `add_builtin` asks for them once for each set of switches.
 - `__has_include` and its like are answered by GCC but never printed as a
   `#define`. A record without them does not say that they are missing.
 - Most options that could not be tried stood behind an arm that something
@@ -141,11 +179,13 @@ again.
 
 ## Next
 
-1. `NOT TRIED` is down to 12 options in 200 projects. Most need another compiler
-   or a header that this system does not have.
-2. Known wrong alarms: a block for a different program that includes the same
-   file and brings its own macros.
-3. From 21 January only checks and bug fixes. Last release 23 January 2027.
+1. An `#if` that mixes a function-like macro with an option, such as
+   `AT_LEAST(9) && defined(X)`, is still counted as a platform.
+2. libtool commands from `compiledb` are not understood. Bear records the
+   compiler behind them, so nothing is lost there.
+3. A record does not hold the values of macros. `another_way` guesses from other
+   branches whether `MY_ON_LINUX` is 1.
+4. From 21 January only checks and bug fixes. Last release 23 January 2027.
 
 ## Making a release
 
