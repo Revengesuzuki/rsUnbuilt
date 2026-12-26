@@ -451,6 +451,64 @@ static void test_try_harder()
     CHECK(read_file((b.dir / "config.h").string(), text) && text.find("#define SPEED 1 /*") != text.npos);
 }
 
+// What is missing has to come from the user, a configure script or another place.
+static void test_not_ours()
+{
+    Sandbox b;
+    b.write("configure.ac", "# AC_DEFINE([NOT_THIS])\nAC_DEFINE_UNQUOTED( [UDF_FUNC], [$f], [x])\nAC_DEFINE([USE_UDF], [1], [x])\n");
+    b.write("state.h", "#if !defined(GENERIC) && !defined(FIELDS)\n#define GENERIC\n#endif\n#ifdef GENERIC\n#define FIELDS\n#endif\n"
+                       "struct state {\n    int a;\n#ifndef GENERIC\n    FIELDS\n#endif\n};\n");
+    b.write("a.cpp", "#include \"state.h\"\n#define UDF_FORMAT 1\n#ifdef USE_UDF\nint udf = UDF_FUNC;\n#endif\n"
+                     "#ifdef USES_PCRE\nusing ::Regex;\n#else\nclass Regex {};\n#endif\nRegex *regex;\n"
+                     "#ifdef APP_PLATFORM_CONSOLE\nint ask() { return prompt_user(); }\n#elif defined(APP_PLATFORM_WINDOWS)\nint window;\n#endif\n"
+                     "#undef LOCAL\n#ifdef LOCAL\nint local_a;\n#endif\n"
+                     "#if defined(OLD) && !defined(UNSAFE)\nint none;\n#else\nint some;\n#ifdef OLD\nint old;\n#endif\n#endif\n");
+    // the second file sets a macro for a header, the comment in there does not
+    b.write("inner.h", "/* to be fast:\n   #define INNER 1\n*/\n#ifndef INNER\n#define INNER 1\n#endif\n#if INNER\nint inner;\n#endif\n#if defined(INNER_BAD)\nint inner_bad = missing_inner;\n#endif\n");
+    b.write("rules.h", "#if defined(CACHED) && !defined(ROOMY)\n#undef CACHED\n#endif\n");
+    b.write("b.cpp", "\n#undef LOCAL\n#ifdef LOCAL\nint local_b;\n#endif\n"
+                     "#undef INNER_BAD\n#define INNER 0\n#include \"inner.h\"\n#include \"rules.h\"\n"
+                     "#ifdef CACHED\nint cached;\n#endif\n"
+                     "/* or define LIMIT_LOW and LIMIT_HIGH */\n#ifndef OWN_LIMITS\n#define LIMIT_LOW 1\n#endif\n#ifdef OWN_LIMITS\nint low = LIMIT_LOW;\n#endif\n"
+                     "#ifdef SIMD\nvoid wide() { __declspec(align(16)) int w; }\n#endif\n"
+                     "#ifdef THROWS\nvoid throws() { throw 1; }\n#endif\n"
+                     "#ifndef TEST_AND_SET\n#define TEST_AND_SET test_and_set\nint test_and_set();\n#endif\n"
+                     "#ifndef PACKED\n#define PACKED\n#endif\n#ifdef PACKED\nint packed;\n#else\nint loose;\n#endif\n"
+                     "#if !defined(ENDIAN_BIG) && !defined(ENDIAN_LITTLE)\n#define ENDIAN_LITTLE 1\n#endif\n"
+                     "#ifdef ENDIAN_LITTLE\nint little;\n#else\nint big;\n#endif\n");
+    b.database("one", {"a.cpp", "b.cpp"}, "-DENDIAN_LITTLE=1 -DTEST_AND_SET -fno-exceptions");
+    CHECK(b.run({"record", "-p", "one", "--job", "one"}).code == 0);
+    auto o = b.run({"try", "one.rsu.json", "-p", "one"});
+    CHECK(o.code == 0);
+    CHECK(o.has("UDF_FUNC is set by the configure script"));
+    CHECK(o.has("FIELDS is for you to define, see state.h:1"));
+    const size_t foreign = o.text.find("written for another platform, a compiler or a library: ");
+    CHECK(foreign != o.text.npos && o.text.find("  USES_PCRE  (", foreign) != o.text.npos && o.text.find("  APP_PLATFORM_CONSOLE  (", foreign) != o.text.npos);
+    CHECK(o.has("  LOCAL  (-DLOCAL in a copy of a.cpp:17, b.cpp:2, entered 2 of 2)"));
+    CHECK(o.has("  OLD  (-DOLD -DUNSAFE, entered 1 of 1)"));
+    CHECK(o.has("  CACHED  (-DCACHED -DROOMY, entered 1 of 1)"));
+    CHECK(o.has("  ENDIAN_LITTLE off  (-DENDIAN_BIG -UENDIAN_LITTLE, entered 1 of 1)"));
+    CHECK(o.has("LIMIT_LOW is for you to define, see the comment in b.cpp:13"));
+    CHECK(o.text.find("  SIMD  (") < o.text.find("compiles: ")); // GCC does not know the word, Clang names a flag
+    CHECK(o.text.find("  THROWS  (") < foreign);
+    CHECK(!o.has("TEST_AND_SET"));
+    CHECK(o.has("  INNER  (-DINNER in a copy of b.cpp:7, entered 1 of 1)"));
+    CHECK(o.has("INNER_BAD is set by b.cpp:6\n"));
+    CHECK(o.has("  PACKED off  (-UPACKED in a copy of b.cpp:31, entered 1 of 1)"));
+}
+
+// The build folder stands next to the project and holds its config.h.
+static void test_build_next_door()
+{
+    Sandbox b;
+    b.write("out/config.h", "#define LIB_THREADS 1\n");
+    b.write("lib/a.cpp", "#include \"config.h\"\n#ifdef LIB_EXTRA\nint extra;\n#endif\n#ifdef LIB_THREADS\nint threads;\n#endif\n");
+    b.database("out", {"lib/a.cpp"}, "-Iout");
+    CHECK(b.run({"record", "-p", "out", "--root", "lib", "--job", "one"}).code == 0);
+    auto o = b.run({"report", "one.rsu.json", "--root", "lib"});
+    CHECK(o.code == 1 && o.has("LIB_EXTRA  1 branch") && !o.has("LIB_THREADS"));
+}
+
 static void test_closed()
 {
     Sandbox b;
@@ -459,7 +517,9 @@ static void test_closed()
                      "#ifdef _MSC_VER\nint c;\n#elif defined(SMALL)\nint d;\n#endif\n"           // not here
                      "#if ARCH_CPP && !defined(NO_FAST)\nint e;\n#elif defined(SLOW)\nint f;\n#endif\n" // -DNO_FAST opens it
                      "#ifdef EXPORTS\n#ifdef _MSC_VER\nint g;\n#elif defined(__has_builtin)\nint h;\n#endif\n#endif\n"
-                     "#if defined(LATER) && 0\nint i;\n#endif\n");
+                     "#if defined(LATER) && 0\nint i;\n#endif\n"
+                     "#ifdef __GNUC__\n#define KNOWS(x) 1\n#else\n#define KNOWS(x) 0\n#endif\n"
+                     "#if KNOWS(ctz)\nint j;\n#elif defined(BY_COUNTING)\nint k;\n#endif\n");
     b.database("one", {"a.cpp"}, "");
     CHECK(b.run({"record", "-p", "one", "--job", "one"}).code == 0);
     auto o = b.run({"report", "one.rsu.json", "--all"});
@@ -467,6 +527,7 @@ static void test_closed()
     CHECK(o.has("SMALL  1 branch") && o.has("SLOW  1 branch"));
     CHECK(o.has("EXPORTS  1 branch, 1 line"));
     CHECK(!o.has("LATER  1 branch"));
+    CHECK(!o.has("BY_COUNTING  1 branch"));
 }
 
 static void test_try()
@@ -486,7 +547,7 @@ static void test_try()
                      "#ifdef GOOD\nint b = 1;\n#endif\n"
                      "#ifdef ASKS\n#include \"nowhere.h\"\n#endif\n"
                      "#if !LIMIT\nint c = missing_c;\n#endif\n"
-                     "#undef STUCK\n#ifdef STUCK\nint d;\n#endif\n"
+                     "#if defined(STUCK) && '\\0'\nint d;\n#endif\n"
                      "#ifdef RENAME\n#define value other\n#endif\nint value = 1;\nint e = ::value + 0;\n"
                      "#ifdef FAR\n#define FAR_TYPE nothing\n#else\n#define FAR_TYPE int\n#endif\nFAR_TYPE f;\n");
     b.database("one", {"a.cpp"}, "");
@@ -537,6 +598,8 @@ int main()
     test_closed();
     test_try();
     test_try_harder();
+    test_not_ours();
+    test_build_next_door();
     test_line_directive();
     if (failed)
         std::cerr << failed << " checks failed\n";
