@@ -37,6 +37,13 @@ public:
     const std::vector<Site>& definitions(const std::string& name);
     // the #define lines of a macro
     const std::vector<Site>& defines(const std::string& macro);
+    // the arms of all chains whose condition reads a macro
+    struct Arm {
+        const std::string* file;
+        const Scan* scan;
+        const Branch* branch;
+    };
+    const std::vector<Arm>& tests(const std::string& macro);
     // active and dead #include lines for a file of that name
     const std::vector<Site>& includes(const std::string& file);
     // no definition here, and other platforms use it or its spelling is reserved for a compiler
@@ -71,7 +78,8 @@ private:
     std::vector<std::pair<const std::string*, const Scan*>> files_;
     std::unordered_map<std::string_view, Found> all_; // the names point into the lines of the scans
     std::unordered_map<std::string, std::pair<int, int>> families_;
-    std::once_flag read_names_, read_includes_, read_defines_;
+    std::once_flag read_names_, read_includes_, read_defines_, read_tests_;
+    std::unordered_map<std::string, std::vector<Arm>> tests_;
     std::map<std::string, std::vector<Site>> defines_;
     std::map<std::string, std::vector<Site>> includes_;
     std::set<std::string> libraries_; // words in the names of included files from elsewhere

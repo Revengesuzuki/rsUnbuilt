@@ -15,7 +15,8 @@
 extern char** environ;
 
 ProcessResult run_process(const std::vector<std::string>& args, const std::string& dir,
-                          const std::function<void(std::string_view)>& out)
+                          const std::function<void(std::string_view)>& out,
+                          const std::function<bool(const std::string&)>& enough)
 {
     ProcessResult r;
     std::vector<char*> argv;
@@ -55,7 +56,8 @@ ProcessResult run_process(const std::vector<std::string>& args, const std::strin
         sigset_t none; // this process may wait for signals in a thread of its own
         sigemptyset(&none);
         posix_spawnattr_setsigmask(&how, &none);
-        posix_spawnattr_setflags(&how, POSIX_SPAWN_SETSIGMASK);
+        posix_spawnattr_setpgroup(&how, 0); // gcc is several programs
+        posix_spawnattr_setflags(&how, short(POSIX_SPAWN_SETSIGMASK | (enough ? POSIX_SPAWN_SETPGROUP : 0)));
         // a fork would copy the page tables of all that was read
         failed = posix_spawnp(&pid, program.c_str(), &files, &how, argv.data(), environ);
         posix_spawnattr_destroy(&how);
@@ -93,6 +95,10 @@ ProcessResult run_process(const std::vector<std::string>& args, const std::strin
                 out(std::string_view(buf.data(), size_t(n)));
             } else if (r.errors.size() < (1 << 20)) {
                 r.errors.append(buf.data(), size_t(n));
+                if (enough && enough(r.errors)) {
+                    kill(-pid, SIGKILL);
+                    left = 0;
+                }
             }
         }
     }

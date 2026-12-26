@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Revengesuzuki
 #include "condition.hpp"
-#include "scan.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -218,7 +217,7 @@ private:
     }
 };
 
-Ways ways(const Node& n, bool want)
+Ways ways(const Node& n, bool want, const MacroTable& now)
 {
     const Ways anything = {{}};
     auto one = [](const std::string& name, Need::Op op, long v = 0) { return Ways{{Need{name, op, v}}}; };
@@ -233,9 +232,9 @@ Ways ways(const Node& n, bool want)
     case Node::Number: return (n.value != 0) == want ? anything : Ways{};
     case Node::Name: return one(n.text, want ? Need::True : Need::False);
     case Node::IsDefined: return one(n.text, want ? Need::Defined : Need::Undefined);
-    case Node::Not: return ways(*n.a, !want);
-    case Node::And: return want ? both(ways(*n.a, true), ways(*n.b, true)) : either(ways(*n.a, false), ways(*n.b, false));
-    case Node::Or: return want ? either(ways(*n.a, true), ways(*n.b, true)) : both(ways(*n.a, false), ways(*n.b, false));
+    case Node::Not: return ways(*n.a, !want, now);
+    case Node::And: return want ? both(ways(*n.a, true, now), ways(*n.b, true, now)) : either(ways(*n.a, false, now), ways(*n.b, false, now));
+    case Node::Or: return want ? either(ways(*n.a, true, now), ways(*n.b, true, now)) : both(ways(*n.a, false, now), ways(*n.b, false, now));
     case Node::Compare: break;
     }
     static const char* const text[] = {"==", "!=", "<", "<=", ">", ">="};
@@ -253,14 +252,37 @@ Ways ways(const Node& n, bool want)
         k = opposite[k];
     if (a->type == Node::Name && b->type == Node::Number)
         return one(a->text, op[k], b->value);
-    return anything;
+    if (a->type != Node::Name || b->type != Node::Name || !now)
+        return anything;
+    Ways out; // LEVEL == LEVEL_HIGH: either of them can move
+    for (const int kind : {k, mirrored[k]}) {
+        if (const MacroState other = now(b->text); !other.defined || other.number) {
+            const Need n{a->text, op[kind], other.number.value_or(0)};
+            if (holds(n, now(a->text)))
+                return {{n}}; // it is so already
+            out.push_back({n});
+        }
+        std::swap(a, b);
+    }
+    return out.empty() ? anything : out;
 }
 
 } // namespace
 
-Ways solve(const std::string& cond, bool want)
+Ways solve(const std::string& cond, bool want, const MacroTable& now)
 {
-    return ways(*Parser(cond).parse(), want);
+    return ways(*Parser(cond).parse(), want, now);
+}
+
+Ways solve(const Branch& b, bool want, const MacroTable& now)
+{
+    const bool def = b.kind == "ifdef" || b.kind == "elifdef";
+    if (!def && b.kind != "ifndef" && b.kind != "elifndef")
+        return solve(b.cond, want, now);
+    const auto ids = identifiers(b.cond);
+    if (ids.empty())
+        return {{}};
+    return {{Need{ids[0], def == want ? Need::Defined : Need::Undefined, 0}}};
 }
 
 Ways both(const Ways& a, const Ways& b)

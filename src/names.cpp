@@ -26,23 +26,28 @@ Missing missing_names(const std::string& error)
         for (const char* p : {"const ", "volatile ", "struct ", "union ", "class ", "enum "})
             if (w.rfind(p, 0) == 0)
                 w = w.substr(std::string_view(p).size());
+        if (w.size() > 2 && w.rfind("::", 0) == 0)
+            w = w.substr(2);
         while (!w.empty() && (w.back() == '*' || w.back() == ' '))
             w.pop_back();
         quoted.push_back(w);
         b = e + 1;
     }
     auto says = [&](const char* p) { return t.find(p) != t.npos; };
-    if (says("no member named")) {
+    if (says("in the global namespace")) { // clang: no type named 'string' in the global namespace
+        if (!quoted.empty())
+            m.names = {quoted.front()};
+    } else if (says("no member named")) {
         // gcc: 'T' {aka 'struct S'} has no member named 'm'    clang: no member named 'm' in 'struct S'
         if (quoted.size() > 1) {
             const bool gcc = says("has no member named");
             m.names = {gcc ? quoted.back() : quoted.front()};
             m.owner = gcc ? quoted[quoted.size() - 2] : quoted[1];
         }
-    } else if (says("undeclared") || says("unknown type name") || says("not declared") || says("does not name a type") || says("is not a member of")
+    } else if (says("undeclared") || says("unknown type name") || says("not declared") || says("not been declared") || says("does not name a type") || says("is not a member of")
                || says("implicit declaration") || says("incomplete type") || says("undefined type") || says("incomplete definition of type") || says("must use") || says("incomplete typedef") || says("incomplete element type")) {
         m.names = quoted;
-        if (says("is not a member of") && !quoted.empty())
+        if ((says("is not a member of") || says("has not been declared in") || says("in namespace")) && !quoted.empty())
             m.names = {quoted.front()};
     }
     return m;
@@ -281,6 +286,19 @@ const std::vector<Site>& Names::defines(const std::string& macro)
     static const std::vector<Site> none;
     auto it = defines_.find(macro);
     return it == defines_.end() ? none : it->second;
+}
+
+const std::vector<Names::Arm>& Names::tests(const std::string& macro)
+{
+    std::call_once(read_tests_, [&] {
+        for (auto& [f, s] : a_.project.sources)
+            for (const Branch& b : s.branches)
+                for (auto& w : identifiers(b.cond))
+                    tests_[w].push_back({&f, &s, &b});
+    });
+    static const std::vector<Arm> none;
+    auto it = tests_.find(macro);
+    return it == tests_.end() ? none : it->second;
 }
 
 void Names::read_includes()

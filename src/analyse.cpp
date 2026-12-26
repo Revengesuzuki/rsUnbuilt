@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Revengesuzuki
 #include "analyse.hpp"
+#include "condition.hpp"
 #include "record.hpp"
 #include "scan.hpp"
 
@@ -45,6 +46,41 @@ std::vector<Allowed> read_allow(const std::string& file)
         out.push_back(a);
     }
     return out;
+}
+
+// Would this branch stay closed in the job, whatever options are set? Either
+// the compiler takes an earlier arm because of the platform, or the condition
+// asks for another platform. The answer is the reason, or Option if it can open.
+Kind closed_by(const Project& project, const Scan& s, size_t branch, const std::set<int>& entered, const Record& job)
+{
+    auto never = [&](const Need& n) { // __has_include and its like are no macros in GCC, so no record has them
+        return !job.macros.count(n.name) && !holds(n, {}) && n.name.rfind("__has_", 0) != 0 && project.fixed(n.name, job.macros);
+    };
+    for (int i = int(branch); i >= 0; i = s.branches[size_t(i)].parent) {
+        const Branch& b = s.branches[size_t(i)];
+        if (entered.count(b.line))
+            break;
+        bool taken = false, open = false;
+        for (const Branch& x : s.branches) {
+            if (x.chain != b.chain || !entered.count(x.line))
+                continue;
+            const auto ids = identifiers(x.cond);
+            if (x.line > b.line)
+                open = true; // in another file of the job
+            else
+                taken = !ids.empty() && std::all_of(ids.begin(), ids.end(), [&](auto& w) { return project.fixed(w, job.macros); });
+        }
+        if (taken && !open)
+            return Kind::Platform;
+        if (b.kind == "else")
+            continue;
+        const Ways ways = solve(b, true);
+        if (ways.empty())
+            return Kind::Constant;
+        if (std::all_of(ways.begin(), ways.end(), [&](auto& way) { return std::any_of(way.begin(), way.end(), never); }))
+            return Kind::Platform;
+    }
+    return Kind::Option;
 }
 
 } // namespace
@@ -170,6 +206,14 @@ Analysis analyse(const AnalysisInput& in)
                 continue;
             }
             auto v = r.project.judge(s, i, origins, on, off);
+            if (v.kind == Kind::Option) {
+                Kind why = Kind::Platform;
+                for (auto& rec : records)
+                    if (auto x = rec.files.find(f); x != rec.files.end() && why != Kind::Option)
+                        why = closed_by(r.project, s, i, x->second.entered, rec);
+                if (why != Kind::Option)
+                    v = {why, {}, false};
+            }
             Place place{f, b.line, b.end, "#" + b.kind + (b.cond.empty() ? "" : " " + b.cond), int(b.own.size()), read_by[f], i};
             for (const Branch& c : s.branches)
                 if (c.line > b.line && c.end <= b.end)

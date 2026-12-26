@@ -21,6 +21,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <tuple>
+#include <unordered_map>
 
 namespace fs = std::filesystem;
 
@@ -84,7 +85,23 @@ bool error_line(const std::string& file, int line)
 
 // The errors without the lines around them. Empty when the file compiles.
 // strict: calls of undeclared functions count, newer compilers refuse them in C.
-std::vector<CompilerError> compile(const Command& c, const Flags& flags, const std::string& root, bool strict)
+using Errors = std::vector<CompilerError>;
+
+// When there is no need to hear the rest of the errors.
+struct Limit {
+    Errors again;                // all of these came once more
+    const Finding* in = nullptr; // or this many in the code of an option
+    size_t most = 0;             // 0: any number
+    std::set<std::pair<int, std::string>> counted; // line and text of those from other commands
+};
+
+bool inside(const Finding& g, const CompilerError& e)
+{
+    return std::any_of(g.places.begin(), g.places.end(), [&](const Place& p) { return p.file == e.file && p.line < e.line && e.line <= p.end; });
+}
+
+// The compiler is stopped at the limit, and the answer is nullopt.
+std::optional<Errors> compile(const Command& c, const Flags& flags, const std::string& root, bool strict, const Limit& limit)
 {
     std::vector<std::string> args = c.args;
     args.insert(args.end(), flags.begin(), flags.end());
@@ -92,14 +109,36 @@ std::vector<CompilerError> compile(const Command& c, const Flags& flags, const s
     for (const char* a : {"-fsyntax-only", "-fdiagnostics-color=never", "-fmax-errors=100"})
         args.push_back(a);
     args.push_back(strict ? "-Werror=implicit-function-declaration" : "-w");
-    ProcessResult p = run_process(args, c.dir, [](std::string_view) {});
-    std::vector<CompilerError> out;
-    if (p.status == 0)
-        return out;
     auto place = [&](const std::string& f) {
         std::string s = real_path(c, f);
         return s.rfind(root + "/", 0) == 0 ? s.substr(root.size() + 1) : s;
     };
+    std::vector<bool> again(limit.again.size());
+    std::set<std::pair<int, std::string>> found = limit.counted;
+    size_t at = 0;
+    bool stopped = false;
+    auto enough = [&](const std::string& text) {
+        for (size_t e; (e = text.find('\n', at)) != text.npos; at = e + 1) {
+            CompilerError x;
+            if (!parse_error(text.substr(at, e - at), x))
+                continue;
+            x.file = place(x.file);
+            for (size_t k = 0; k < again.size(); ++k)
+                if (const CompilerError& a = limit.again[k]; a.line == x.line && a.file == x.file && x.text.rfind(a.text, 0) == 0)
+                    again[k] = true;
+            if (limit.most && inside(*limit.in, x))
+                found.emplace(x.line, x.text);
+        }
+        const bool all = !again.empty() && std::find(again.begin(), again.end(), false) == again.end();
+        return stopped = all || (limit.most && found.size() >= limit.most);
+    };
+    const bool limited = limit.most || !again.empty();
+    ProcessResult p = run_process(args, c.dir, [](std::string_view) {}, limited ? enough : std::function<bool(const std::string&)>());
+    if (stopped)
+        return std::nullopt;
+    Errors out;
+    if (p.status == 0)
+        return out;
     std::istringstream in(p.errors);
     std::string first;
     for (std::string l; std::getline(in, l);) {
@@ -128,6 +167,8 @@ std::vector<CompilerError> compile(const Command& c, const Flags& flags, const s
     return out;
 }
 
+Errors compile(const Command& c, const Flags& flags, const std::string& root, bool strict) { return *compile(c, flags, root, strict, Limit{}); }
+
 bool asks_for_file(const std::string& t)
 {
     return t.find("No such file") != t.npos || t.find("file not found") != t.npos || t.rfind("#include expects", 0) == 0
@@ -155,11 +196,6 @@ bool seen_inside(const std::map<std::string, Lines>& files, const Place& p, cons
                 if (size_t(l) < it->second.size() && it->second[size_t(l)])
                     return true;
     return false;
-}
-
-bool inside(const Finding& g, const CompilerError& e)
-{
-    return std::any_of(g.places.begin(), g.places.end(), [&](const Place& p) { return p.file == e.file && p.line < e.line && e.line <= p.end; });
 }
 
 MacroTable table(const std::map<std::string, std::string>& bodies)
@@ -204,6 +240,7 @@ public:
         std::unique_ptr<Base[]> bases;
         std::mutex lock;
         std::vector<std::unique_ptr<Mirror>> mirrors;
+        std::unordered_map<std::string, Errors> answers; // by command, switches and changed lines; options often ask the same
 
         std::string own_file(size_t i) const // relative to root, or empty
         {
@@ -308,7 +345,16 @@ private:
             const Flags flags = to_flags(s);
             if (flags.empty() || done.size() >= most_attempts || !done.insert(join(flags)).second)
                 return;
-            keep(r, attempt(s));
+            const std::vector<size_t> all = chosen_; // commands that are done need no second look
+            settled_ = entered_;
+            std::erase_if(chosen_, [&](size_t i) {
+                return std::none_of(g_.places.begin(), g_.places.end(), [&](const Place& p) {
+                    return !settled_.count(&p) && std::find(f_.reads[i].begin(), f_.reads[i].end(), p.file) != f_.reads[i].end();
+                });
+            });
+            if (!chosen_.empty())
+                keep(r, attempt(s));
+            chosen_ = all;
         };
         // the plainest way first, then what is left
         std::vector<std::pair<const Place*, Settings>> todo;
@@ -350,6 +396,7 @@ private:
     std::set<std::string> read_;                // project files that the commands read
     std::unique_ptr<Mirror> mirror_;
     std::set<const Place*> entered_;
+    std::set<const Place*> settled_; // entered by an earlier attempt
 
     const Scan& scan(const Place& p) const { return f_.a.project.sources.at(p.file); }
 
@@ -452,7 +499,7 @@ private:
                     continue;
                 change.insert(n.name);
                 const Kind k = f_.a.project.macro_kind(n.name, f_.a.origins, false);
-                possible &= mine || !(k == Kind::Platform || k == Kind::Docs || (k == Kind::External && f_.a.origins.count(n.name)));
+                possible &= mine || !(k == Kind::Docs || f_.a.project.fixed(n.name, f_.a.origins));
             }
             std::vector<Need> needs;
             for (const Need& n : way)
@@ -476,6 +523,7 @@ private:
     // The needs of a branch and of the branches around it.
     Ways path(const Scan& s, int branch, int depth)
     {
+        const MacroTable now = table(bodies_);
         Ways w = {{}};
         for (int i = branch; i >= 0; i = s.branches[size_t(i)].parent) {
             const Branch& b = s.branches[size_t(i)];
@@ -484,26 +532,24 @@ private:
             for (const Branch& x : s.branches) {
                 if (x.chain != b.chain || x.line > b.line || x.kind == "else")
                     continue;
-                const bool want = x.line == b.line;
-                const bool def = x.kind == "ifdef" || x.kind == "elifdef", undef = x.kind == "ifndef" || x.kind == "elifndef";
-                if (def || undef) {
-                    if (auto ids = identifiers(x.cond); !ids.empty())
-                        w = both(w, {{Need{ids[0], def == want ? Need::Defined : Need::Undefined, 0}}});
-                } else {
-                    w = both(w, solve(x.cond, want));
-                }
+                w = both(w, solve(x, x.line == b.line, now));
             }
         }
         if (depth >= most_depth)
             return w;
         // a macro that the source sets from other conditions is no switch, those conditions are
         const std::vector<std::string> names = option_names();
-        const MacroTable now = table(bodies_);
         Ways out;
         for (auto& way : w) {
             Ways here = {{}};
             for (const Need& n : way) {
                 Ways origin;
+                if ((n.op == Need::Undefined || n.op == Need::False) && !holds(n, now(n.name))) {
+                    origin = kept_off(n);
+                    for (auto& o : origin)
+                        o.push_back(n);
+                    origin.insert(origin.begin(), {n}); // or change the line
+                }
                 if ((n.op == Need::Defined || n.op == Need::True) && !holds(n, now(n.name)) && std::find(names.begin(), names.end(), n.name) == names.end()
                     && f_.a.project.macro_kind(n.name, f_.a.origins, false) == Kind::Derived)
                     for (const Site& d : names_.defines(n.name)) {
@@ -527,23 +573,39 @@ private:
         return out;
     }
 
-    // The ways not to enter a branch: its own condition is false or an earlier arm is taken.
-    static Ways avoid(const Scan& s, int branch)
+    // The ways to stay out of every branch that sets the macro now. None if one
+    // of the lines stands in the open.
+    Ways kept_off(const Need& n)
     {
+        Ways out = {{}};
+        size_t lines = 0;
+        for (const Site& d : names_.defines(n.name)) {
+            const Scan& s = f_.a.project.sources.at(d.file);
+            const int b = Names::branch_at(s, d.line);
+            if (b >= 0 && !s.branches[size_t(b)].entered)
+                continue;
+            Ways one;
+            for (int i = b; i >= 0; i = s.branches[size_t(i)].parent)
+                if (const Branch& x = s.branches[size_t(i)]; !header_guard(s, x))
+                    for (auto& way : avoid(s, i))
+                        if (std::none_of(way.begin(), way.end(), [&](const Need& w) { return w.name == n.name; }))
+                            one.push_back(way);
+            out = both(out, one);
+            ++lines;
+        }
+        return lines ? out : Ways{};
+    }
+
+    // The ways not to enter a branch: its own condition is false or an earlier arm is taken.
+    Ways avoid(const Scan& s, int branch) const
+    {
+        const MacroTable now = table(bodies_);
         const Branch& b = s.branches[size_t(branch)];
         Ways out;
         for (const Branch& x : s.branches) {
             if (x.chain != b.chain || x.line > b.line || x.kind == "else")
                 continue;
-            const bool want = x.line != b.line;
-            Ways w;
-            if (x.kind == "ifdef" || x.kind == "elifdef" || x.kind == "ifndef" || x.kind == "elifndef") {
-                const bool def = x.kind == "ifdef" || x.kind == "elifdef";
-                if (auto ids = identifiers(x.cond); !ids.empty())
-                    w = {{Need{ids[0], def == want ? Need::Defined : Need::Undefined, 0}}};
-            } else {
-                w = solve(x.cond, want);
-            }
+            const Ways w = solve(x, x.line != b.line, now);
             out.insert(out.end(), w.begin(), w.end());
         }
         return out;
@@ -580,7 +642,8 @@ private:
     Command command(size_t i, bool copy) const { return copy ? mirror_->inside(f_.commands[i]) : f_.commands[i]; }
 
     // sites: lines of which one has to be reached, or there is no need to compile
-    Look look(const Settings& s, bool copy, const std::vector<size_t>& which, Seen& seen, const std::set<Site>& sites = {}) const
+    // limit: for all commands together
+    Look look(const Settings& s, bool copy, const std::vector<size_t>& which, Seen& seen, const std::set<Site>& sites = {}, const Limit& limit = {}) const
     {
         Look l;
         const Flags flags = to_flags(s);
@@ -592,7 +655,7 @@ private:
             const Preprocessed& p = seen[k];
             bool here = false;
             for (auto& pl : g_.places)
-                if (seen_inside(p.files, pl, scan(pl)))
+                if (!settled_.count(&pl) && seen_inside(p.files, pl, scan(pl)))
                     l.places.insert(&pl), here = true;
             l.starts.push_back(l.errors.size());
             auto reached = [&](const Site& x) {
@@ -603,7 +666,16 @@ private:
             if (l.useless)
                 return l;
             const bool quiet = !here && p.problem.empty(); // nothing in there can concern this option
-            for (auto& e : quiet ? std::vector<CompilerError>() : compile(c, flags, f_.root, f_.bases[i].strict))
+            Limit now = limit;
+            for (auto& e : l.errors)
+                if (limit.most && inside(g_, e))
+                    now.counted.emplace(e.line, e.text);
+            const auto errors = quiet ? Errors() : ask(i, flags, copy, now);
+            if (!errors) {
+                l.useless = true;
+                return l;
+            }
+            for (auto& e : *errors)
                 if ((here || inside(g_, e) || asks_for_file(e.text) || hash_error(e.text)) && !l.has(e)) {
                     l.inside += inside(g_, e);
                     l.refusals += hash_error(e.text);
@@ -618,6 +690,25 @@ private:
             }
         }
         return l;
+    }
+
+    std::optional<Errors> ask(size_t i, const Flags& flags, bool copy, const Limit& limit) const
+    {
+        std::string key = std::to_string(i) + " " + join(flags);
+        if (copy)
+            for (auto& [at, x] : redefined_)
+                key += "\n" + at.file + ":" + std::to_string(at.line);
+        {
+            std::lock_guard l(f_.lock);
+            if (auto it = f_.answers.find(key); it != f_.answers.end())
+                return it->second;
+        }
+        auto errors = compile(command(i, copy), flags, f_.root, f_.bases[i].strict, limit);
+        if (errors) {
+            std::lock_guard l(f_.lock);
+            f_.answers.emplace(key, *errors);
+        }
+        return errors;
     }
 
     // may a project file have the last word about one of these macros
@@ -657,8 +748,8 @@ private:
                         auto d = p.definitions.find(n);
                         if (d == p.definitions.end() || d->second.file.empty() || (v ? is.number == v : !is.defined))
                             continue;
-                        if (!header(d->second.file))
-                            continue; // a source file sets it for its own use
+                        if (!may_change({d->second.file, d->second.line}, n))
+                            continue;
                         changed |= redefine(d->second.file, d->second.line, n, v, where);
                     }
                 }
@@ -696,8 +787,29 @@ private:
 
     static bool header(const std::string& file)
     {
-        const std::string ext = fs::path(file).extension().string();
+        std::string ext = fs::path(file).extension().string();
+        std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return char(std::tolower(c)); });
         return ext == ".h" || ext == ".hh" || ext == ".hpp" || ext == ".hxx";
+    }
+
+    // A source file that defines a macro does it for the headers that follow.
+    // But a single #define or #undef, for #ifs that follow in the same file and
+    // nowhere else, is a switch that is meant to be changed there.
+    bool may_change(const Site& at, const std::string& macro)
+    {
+        if (header(at.file))
+            return true;
+        if (at.file.rfind(f_.root + "/", 0) != 0)
+            return false;
+        const std::string file = at.file.substr(f_.root.size() + 1);
+        const auto s = f_.a.project.sources.find(file);
+        if (s == f_.a.project.sources.end())
+            return false;
+        for (const Site& d : names_.defines(macro))
+            if (d.file != file || d.line != at.line)
+                return false;
+        const auto& tests = names_.tests(macro);
+        return std::all_of(tests.begin(), tests.end(), [&](auto& t) { return *t.file == file && t.branch->line > at.line; });
     }
 
     bool redefine(const std::string& file, int line, const std::string& macro, std::optional<long> value, std::set<std::string>& where)
@@ -724,12 +836,12 @@ private:
     }
 
     // Lines in headers that take back what the command line says about these macros.
-    std::map<std::string, Site> in_the_way(size_t i, const Settings& s) const
+    std::map<std::string, Site> in_the_way(size_t i, const Settings& s)
     {
         std::map<std::string, Site> out;
         const Base& b = f_.base(i);
         for (auto& [n, v] : s)
-            if (auto at = b.from_project.find(n); at != b.from_project.end() && header(at->second.file) && !guarded(at->second, n))
+            if (auto at = b.from_project.find(n); at != b.from_project.end() && may_change(at->second, n) && !guarded(at->second, n))
                 if (const MacroState is = macro_state(b.bodies, n); v ? is.number != v : is.defined)
                     out.insert(*at);
         return out;
@@ -898,8 +1010,10 @@ private:
             const Missing m = missing_names(e.text);
             if (uses_value(s, e) || compiler_word(e.text))
                 now = State::Refused;
-            else if (!e.earlier.empty() && e.earlier != e.file)
+            else if (!e.earlier.empty() && (e.earlier != e.file || renames(e)))
                 now = State::Elsewhere;
+            else if (first == State::NotEntered && !m.names.empty() && m.owner.empty() && promised(m.names[0]))
+                return State::Refused; // what follows is about its relatives
             else if (!m.owner.empty())
                 now = names_.definitions(m.owner).empty() && m.owner.find('<') == m.owner.npos ? State::Foreign : State::Broken;
             else if (!m.names.empty() && std::all_of(m.names.begin(), m.names.end(), [&](auto& n) { return names_.definitions(n).empty(); })) {
@@ -911,6 +1025,8 @@ private:
             }
             else if (!m.names.empty() && other_header(m.names[0], l))
                 now = State::Refused;
+            else if (!m.names.empty() && left_to_user(m.names[0], e, l))
+                now = State::Refused;
             else if (!m.names.empty() && out_of_reach(m.names[0]))
                 now = State::Foreign;
             if (first == State::NotEntered)
@@ -919,6 +1035,30 @@ private:
                 first = now;
         }
         return first == State::NotEntered && end > begin ? State::Elsewhere : first;
+    }
+
+    // HAVE_FUNCTION_mul_add, LIB_HAS_GLOBAL_STRING: the option says that the
+    // system or another file has the thing. Switched on alone, it says so wrongly.
+    bool promised(const std::string& name)
+    {
+        const bool small = std::any_of(name.begin(), name.end(), [](unsigned char c) { return std::islower(c); });
+        for (auto& o : option_names())
+            if ((small && o.ends_with("_" + name)) || o.find("_HAS_") != o.npos) {
+                hint_ = o + " says that " + name + " exists";
+                return true;
+            }
+        return false;
+    }
+
+    // A header uses a name from another header of the project and does not
+    // include it. The files that include the first have to include both.
+    bool left_to_user(const std::string& name, const CompilerError& e, const Look& l)
+    {
+        const auto& all = names_.definitions(name);
+        if (all.empty() || !header(e.file) || !std::all_of(all.begin(), all.end(), [&](const Site& d) { return header(d.file) && !l.files.count(d.file); }))
+            return false;
+        hint_ = name + " is in " + all[0].file + ", which is not included";
+        return true;
     }
 
     // Nobody here defines this name. Does it belong to a kernel, another system
@@ -947,7 +1087,8 @@ private:
             return true;
         if (here)
             return false;
-        return option_words().count(f) != 0;
+        const std::set<std::string> words = option_words(); // DBMALLOC brings malloc_dump
+        return std::any_of(words.begin(), words.end(), [&](auto& w) { return w == f || (f.size() > 4 && w.ends_with(f)); });
     }
 
     // Is the missing header one that would stand in a folder of the project?
@@ -1003,7 +1144,7 @@ private:
 #endif
         };
         for (auto& w : option_words())
-            if (systems.count(w))
+            if (systems.count(w) || w.ends_with("mfc") || w.starts_with("d3d")) // Windows has these
                 return true;
         return false;
     }
@@ -1018,6 +1159,20 @@ private:
                 out.insert(w);
         }
         return out;
+    }
+
+    // #define lib_open remote_open: with that, code that has both of them says
+    // everything twice. GCC blames the line with the macro, Clang the other code.
+    bool renames(const CompilerError& e) const
+    {
+        auto it = f_.a.project.sources.find(e.file);
+        if (it == f_.a.project.sources.end() || e.line < 1 || size_t(e.line) > it->second.lines.size())
+            return false;
+        std::string_view rest;
+        if (directive(it->second.lines[size_t(e.line) - 1], &rest) != "define" || rest.find('(') != rest.npos)
+            return false;
+        const auto ids = identifiers(rest);
+        return ids.size() == 2 && e.text.find("'" + ids[1] + "'") != e.text.npos;
     }
 
     // The option itself stands in the line, so it is a value and not a switch.
@@ -1097,16 +1252,24 @@ private:
                 std::set<std::string> where;
                 Seen seen;
                 bool copy = change_headers(with, where, probe, seen);
-                Look n = look(with, copy, probe, seen, candidate.sites);
+                Limit limit{{}, &g_, before.refusals ? 0 : before.inside, {}};
+                for (size_t i : candidate.errors)
+                    limit.again.push_back(l.errors[i]);
+                Look n = look(with, copy, probe, seen, candidate.sites, limit);
                 if (n.useless)
                     continue;
                 if (!n.asks() && !n.better(before) && n.refusals <= before.refusals)
                     continue;
                 if (!n.asks() && chosen_.size() > 1 && n.refusals <= before.refusals) {
                     where.clear();
-                    seen.clear();
+                    if (first || touches(with))
+                        seen.clear();
                     copy = change_headers(with, where, chosen_, seen);
-                    n = look(with, copy, chosen_, seen);
+                    n = look(with, copy, chosen_, seen, {}, {{}, &g_, best_look.refusals ? 0 : best_look.inside, {}});
+                    if (n.useless) {
+                        done.erase(join(to_flags(c)));
+                        continue;
+                    }
                 }
                 n.where = where;
                 if (n.asks() || n.refusals > l.refusals) {
@@ -1145,13 +1308,44 @@ private:
         std::set<std::string> names; // the missing things that it would bring
         std::set<std::string> files; // where those are
         std::set<Site> sites;
+        std::set<size_t> errors; // that it would take away, by index
     };
+
+    // Options that are on and share a chain with this one: #if A, #elif B. The
+    // project wants one of them, so these are switched off.
+    Settings rivals()
+    {
+        auto asks_only = [](const Branch& b, const std::string& name) {
+            const Ways w = solve(b, true);
+            return std::any_of(w.begin(), w.end(), [&](auto& way) {
+                return way.size() == 1 && way[0].name == name && (way[0].op == Need::Defined || way[0].op == Need::True);
+            });
+        };
+        const std::vector<std::string> names = option_names();
+        const MacroTable now = table(bodies_);
+        Settings out;
+        for (auto& o : names)
+            for (const Names::Arm& t : names_.tests(o)) {
+                if (!read_.count(*t.file) || !asks_only(*t.branch, o))
+                    continue;
+                for (const Branch& x : t.scan->branches) {
+                    const auto ids = identifiers(x.cond);
+                    if (x.chain != t.branch->chain || &x == t.branch || ids.size() != 1 || std::find(names.begin(), names.end(), ids[0]) != names.end())
+                        continue;
+                    if (asks_only(x, ids[0]) && holds({ids[0], Need::Defined, 0}, now(ids[0])) && !holds({ids[0], Need::Eq, 0}, now(ids[0]))
+                        && f_.a.project.macro_kind(ids[0], f_.a.origins, false) == Kind::Option)
+                        out[ids[0]] = f_.a.project.has_default(ids[0]) ? std::optional<long>(0) : std::nullopt;
+                }
+            }
+        return out;
+    }
 
     std::vector<Candidate> candidates(const Look& l, const Settings& have, std::set<std::string>& done)
     {
         std::map<std::string, Candidate> found;
         std::string about, home;
         std::optional<Site> site;
+        std::optional<size_t> error;
         auto offer = [&](const std::vector<Settings>& list, int rank) {
             for (const Settings& c : list) {
                 bool clash = false;
@@ -1168,12 +1362,15 @@ private:
                 if (done.count(key))
                     continue;
                 const int r = rank * 8 + int(std::min<size_t>(news.size(), 7));
-                auto [it, fresh] = found.try_emplace(key, Candidate{r, news, {}, {}, {}});
+                auto [it, fresh] = found.try_emplace(key, Candidate{r, news, {}, {}, {}, {}});
                 it->second.rank = std::min(it->second.rank, r);
                 it->second.names.insert(about);
-                it->second.files.insert(home);
+                if (!home.empty())
+                    it->second.files.insert(home);
                 if (site)
                     it->second.sites.insert(*site);
+                if (error)
+                    it->second.errors.insert(*error);
             }
         };
         auto add = [&](const Site& at, int rank) {
@@ -1182,9 +1379,12 @@ private:
             if (const int b = Names::branch_at(s, at.line); b >= 0)
                 offer(plan(s, b, false, false, true), rank + (read_.count(at.file) ? 0 : 2));
         };
+        if (!g_.off)
+            offer({rivals()}, -2);
         std::set<std::string> asked;
         for (size_t i = 0; i < l.errors.size() && i < 24; ++i) {
             const CompilerError& e = l.errors[i];
+            error = i;
             if (hash_error(e.text)) { // whatever takes the compiler past it
                 auto it = f_.a.project.sources.find(e.file);
                 if (it == f_.a.project.sources.end())
@@ -1343,7 +1543,7 @@ int run_try(const TryOptions& o)
     for (auto& [name, g] : r.findings)
         for (auto& p : g.places)
             wanted[p.file].push_back(&p);
-    Trier::Facts facts{r, root, build, std::move(commands), {}, {}, {}, {}, {}, {}, {}, {}};
+    Trier::Facts facts{r, root, build, std::move(commands), {}, {}, {}, {}, {}, {}, {}, {}, {}};
     const size_t n = facts.commands.size();
     facts.bases = std::make_unique<Trier::Base[]>(n);
     facts.close.resize(n);

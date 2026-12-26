@@ -334,8 +334,23 @@ void Project::load(const std::string& root)
             // a function-like macro is not a switch
             if (guarded && !computed && !guards && !(n < rest.size() && rest[n] == '('))
                 defaults_.emplace(m, rel + ":" + std::to_string(i + 1));
-            else
+            else {
                 fixed_.insert(m);
+                std::set<std::string>& by = made_by_[m];
+                bool bare = true;
+                for (int b = in; b >= 0; b = s.branches[size_t(b)].parent) {
+                    const Branch& g = s.branches[size_t(b)];
+                    if (header_guard(s, g))
+                        continue;
+                    bare = false;
+                    for (const Branch& x : s.branches)
+                        if (x.chain == g.chain && x.line <= g.line)
+                            for (auto& w : identifiers(x.cond))
+                                by.insert(w);
+                }
+                if (bare)
+                    by.insert("");
+            }
         }
     }
     for (auto& [rel, text] : templates) {
@@ -397,6 +412,18 @@ Kind Project::macro_kind(const std::string& m, const std::map<std::string, int>&
             if ((x->second & FromOutside) && !fixed_.count(x->first) && !defaults_.count(x->first))
                 return Kind::External;
     return Kind::Option;
+}
+
+bool Project::fixed(const std::string& m, const std::map<std::string, int>& origins, int depth) const
+{
+    const Kind k = macro_kind(m, origins, false);
+    if (k == Kind::Platform)
+        return true;
+    if (k == Kind::External)
+        return origins.count(m) != 0;
+    auto by = made_by_.find(m);
+    return k == Kind::Derived && depth < 4 && by != made_by_.end()
+        && std::all_of(by->second.begin(), by->second.end(), [&](auto& w) { return w == m || (!w.empty() && fixed(w, origins, depth + 1)); });
 }
 
 bool header_guard(const Scan& s, const Branch& b)

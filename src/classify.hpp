@@ -46,6 +46,9 @@ public:
 
     // compared: the macro is read as a number
     Kind macro_kind(const std::string& m, const std::map<std::string, int>& origins, bool compared) const;
+    // No project option changes it: the compiler or a system header sets it, or
+    // the source works it out from such macros alone.
+    bool fixed(const std::string& m, const std::map<std::string, int>& origins, int depth = 0) const;
     bool tested(const std::string& m) const { return tested_.count(m) != 0; } // by any #if
     bool has_default(const std::string& m) const { return defaults_.count(m) != 0; }
 
@@ -57,6 +60,7 @@ private:
     std::map<std::string, std::string> offered_;  // option(X) and -DX in build files
     std::set<std::string> asked_;                 // the option() ones of those
     std::set<std::string> fixed_;                 // #define X without a guard, or a computed default
+    std::map<std::string, std::set<std::string>> made_by_; // for those, names in the conditions around the lines, "" for a line without any
     std::set<std::string> results_;               // NAME in check_c_source_compiles(... NAME)
     std::set<std::string> configured_;            // #cmakedefine X, or #undef X in a template
     std::set<std::string> in_code_;               // used outside directives

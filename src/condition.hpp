@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Revengesuzuki
 #pragma once
+#include "scan.hpp"
+
 #include <functional>
 #include <map>
 #include <optional>
@@ -29,7 +31,9 @@ bool holds(const Need& n, const MacroState& s);
 // together. Parts that cannot be worked out are left out, so the caller has to
 // check with a compiler. Empty when there is no way.
 using Ways = std::vector<std::vector<Need>>;
-Ways solve(const std::string& cond, bool want);
+// now: the values that macros have, for a comparison of two of them.
+Ways solve(const std::string& cond, bool want, const MacroTable& now = {});
+Ways solve(const Branch& b, bool want, const MacroTable& now = {}); // the condition of one arm, not of those before it
 
 // Every need of a and one of b, without combinations that contradict each other.
 Ways both(const Ways& a, const Ways& b);
