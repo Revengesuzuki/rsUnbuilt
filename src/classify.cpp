@@ -55,14 +55,15 @@ bool platform_name(const std::string& m)
     // AIX_CC, PROJECT_UNIX_OPENBSD, SENDFILE_IS_MACOSX: the platform is the first or last word
     static const std::set<std::string> words = {
         "aarch64", "arm", "arm64", "armv7", "armv8", "loongarch", "mips", "neon", "power8", "power9", "powerpc", "ppc", "ppc32", "ppc64",
-        "riscv", "s390", "s390x", "sparc", "sparc64", "esp32", "espidf", "stm32",
+        "riscv", "s390", "s390x", "sparc", "sparc64", "altivec", "lasx", "lsx", "rvv", "sve", "sve2", "vsx", "esp32", "espidf", "stm32",
         "aix", "android", "bsd", "cygwin", "darwin", "emscripten", "freebsd", "haiku", "hpux", "linux", "macos", "macosx",
-        "mingw", "msvc", "netbsd", "openbsd", "osx", "qnx", "solaris", "wasm", "win32", "win64", "winapi", "wince", "windows"};
+        "freertos", "mingw", "msvc", "netbsd", "nuttx", "openbsd", "osx", "qnx", "solaris", "threadx", "vxworks", "wasm", "watcom", "win32", "win64", "winapi", "wince", "windows", "zephyr"};
     if (words.count(l.substr(0, l.find('_'))) || words.count(l.substr(l.rfind('_') + 1)))
         return true;
     // FOO_DLL_IMPORT, BUILD_DLL, USE_WIN32_IDN
-    static const std::set<std::string> anywhere = {"dll", "win32", "win64", "wince", "winapi", "msvc", "mingw",
-                                                   "aarch64", "loongarch", "powerpc", "ppc32", "ppc64", "riscv", "s390x"};
+    static const std::set<std::string> anywhere = {"dll", "win32", "win64", "wince", "winapi", "msvc", "mingw", "freertos", "nuttx", "vxworks", "watcom", "zephyr",
+                                                   "aarch64", "loongarch", "powerpc", "ppc32", "ppc64", "riscv", "s390x",
+                                                   "altivec", "lasx", "lsx", "rvv", "sve", "sve2", "vsx"};
     for (size_t b = 0; b != l.npos && b < l.size();) {
         size_t e = l.find('_', b);
         if (anywhere.count(l.substr(b, e == l.npos ? e : e - b)))
@@ -76,7 +77,7 @@ bool platform_name(const std::string& m)
 // #ifdef notdef is an old way to write #if 0
 bool means_never(const std::string& m)
 {
-    static const std::set<std::string> names = {"notdef", "notyet", "notused", "not_used", "never", "deadcode", "dead_code", "comment", "comment_only"};
+    static const std::set<std::string> names = {"notdef", "notyet", "notused", "not_used", "notneeded", "not_needed", "never", "deadcode", "dead_code", "comment", "comment_only"};
     const std::string l = lower(m);
     return names.count(l) || l.ends_with("_comment");
 }
@@ -170,6 +171,42 @@ bool build_name(const std::string& name, const std::string& ext)
         || name == "meson.build" || starts(name, "Makefile") || starts(name, "makefile") || name == "GNUmakefile" || starts(name, "configure.");
 }
 
+// The name after #define and then those in its body, without the parameters.
+// In __has_builtin(__builtin_##name) only __has_builtin counts.
+std::vector<std::string> body_names(std::string_view define)
+{
+    std::vector<std::string> out;
+    size_t n = 0;
+    while (n < define.size() && is_word(define[n]))
+        ++n;
+    out.emplace_back(define.substr(0, n));
+    std::vector<std::string> own;
+    if (n < define.size() && define[n] == '(') {
+        const size_t e = std::min(define.find(')', n), define.size());
+        own = identifiers(define.substr(n, e - n));
+        n = e;
+    }
+    const std::string body(define.substr(n));
+    for (auto& w : identifiers(body)) {
+        if (std::find(own.begin(), own.end(), w) != own.end())
+            continue;
+        bool pasted = true; // everywhere it stands
+        for (size_t at = body.find(w); at != body.npos && pasted; at = body.find(w, at + w.size())) {
+            size_t b = at, e = at + w.size();
+            if ((b > 0 && is_word(body[b - 1])) || (e < body.size() && is_word(body[e])))
+                continue;
+            while (b > 0 && body[b - 1] == ' ')
+                --b;
+            while (e < body.size() && body[e] == ' ')
+                ++e;
+            pasted = (b > 0 && body[b - 1] == '#') || (e < body.size() && body[e] == '#');
+        }
+        if (!pasted)
+            out.push_back(w);
+    }
+    return out;
+}
+
 } // namespace
 
 void Project::read_build_file(const std::string& rel, const std::string& text)
@@ -254,6 +291,29 @@ void Project::read_build_file(const std::string& rel, const std::string& text)
     }
 }
 
+void Project::note_origin(const Scan& s, int branch, const std::string& m, std::string_view define)
+{
+    std::set<std::string>& by = made_by_[m];
+    bool bare = true;
+    for (int b = branch; b >= 0; b = s.branches[size_t(b)].parent) {
+        const Branch& g = s.branches[size_t(b)];
+        if (header_guard(s, g))
+            continue;
+        bare = false;
+        for (const Branch& x : s.branches)
+            if (x.chain == g.chain && x.line <= g.line)
+                for (auto& w : identifiers(x.cond))
+                    by.insert(w);
+    }
+    if (!bare)
+        return;
+    const std::vector<std::string> ids = body_names(define);
+    if (ids.size() < 2) // a plain value that somebody chose
+        by.insert("");
+    else
+        by.insert(ids.begin() + 1, ids.end());
+}
+
 void Project::load(const std::string& root)
 {
     std::vector<std::pair<std::string, std::string>> build, templates;
@@ -289,6 +349,26 @@ void Project::load(const std::string& root)
             build.emplace_back(rel, std::move(text));
     }
 
+    // Macros that tested ones are made of: #define X ARCH(x), #define ARCH(x) __has_x(x)
+    std::map<std::string, std::vector<std::vector<std::string>>> bodies;
+    for (auto& [rel, s] : sources)
+        for (auto& l : s.lines)
+            if (std::string_view rest; directive(l, &rest) == "define")
+                if (std::vector<std::string> ids = body_names(rest); ids.size() > 1)
+                    bodies[ids[0]].push_back({ids.begin() + 1, ids.end()});
+    std::set<std::string> parts;
+    std::vector<std::string> todo(tested_.begin(), tested_.end());
+    while (!todo.empty()) {
+        const auto x = bodies.find(todo.back());
+        todo.pop_back();
+        if (x == bodies.end())
+            continue;
+        for (auto& ids : x->second)
+            for (auto& w : ids)
+                if (!tested_.count(w) && parts.insert(w).second)
+                    todo.push_back(w);
+    }
+
     for (auto& [rel, s] : sources) {
         std::vector<int> owner(s.lines.size() + 2, -1);
         for (size_t k = 0; k < s.branches.size(); ++k)
@@ -320,8 +400,11 @@ void Project::load(const std::string& root)
             for (auto& w : identifiers(rest.substr(n))) // a value handed on through another macro
                 if (tested_.count(w) && w != m)
                     in_code_.insert(w);
-            if (!tested_.count(m))
+            if (!tested_.count(m)) {
+                if (parts.count(m))
+                    note_origin(s, owner[i + 1], m, rest);
                 continue;
+            }
             bool guarded = false, computed = false;
             for (int b = owner[i + 1]; b >= 0 && !guarded; b = s.branches[size_t(b)].parent) {
                 const Branch& g = s.branches[size_t(b)];
@@ -345,20 +428,7 @@ void Project::load(const std::string& root)
                 defaults_.emplace(m, rel + ":" + std::to_string(i + 1));
             else {
                 fixed_.insert(m);
-                std::set<std::string>& by = made_by_[m];
-                bool bare = true;
-                for (int b = in; b >= 0; b = s.branches[size_t(b)].parent) {
-                    const Branch& g = s.branches[size_t(b)];
-                    if (header_guard(s, g))
-                        continue;
-                    bare = false;
-                    for (const Branch& x : s.branches)
-                        if (x.chain == g.chain && x.line <= g.line)
-                            for (auto& w : identifiers(x.cond))
-                                by.insert(w);
-                }
-                if (bare)
-                    by.insert("");
+                note_origin(s, in, m, rest);
             }
         }
     }
@@ -439,7 +509,7 @@ bool Project::fixed(const std::string& m, const std::map<std::string, int>& orig
     if (k == Kind::External)
         return origins.count(m) != 0;
     auto by = made_by_.find(m);
-    return k == Kind::Derived && depth < 4 && by != made_by_.end()
+    return (k == Kind::Derived || !tested_.count(m)) && depth < 6 && by != made_by_.end()
         && std::all_of(by->second.begin(), by->second.end(), [&](auto& w) { return w == m || (!w.empty() && fixed(w, origins, depth + 1)); });
 }
 

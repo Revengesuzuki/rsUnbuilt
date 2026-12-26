@@ -69,6 +69,24 @@ std::string without_arguments(const std::string& cond)
     return out;
 }
 
+// #if A, #elif A && B: nothing opens the second arm. Unknown parts of a
+// condition can be anything, and so can one with too many ways to go through.
+bool dead(const Scan& s, const Branch& b)
+{
+    Ways all = {{}};
+    for (const Branch& x : s.branches) {
+        if (x.chain != b.chain || x.line > b.line || x.kind == "else")
+            continue;
+        const Ways w = solve(x, x.line == b.line);
+        if (w.size() >= most_ways)
+            return false;
+        all = both(all, w);
+        if (all.size() >= most_ways)
+            return false;
+    }
+    return all.empty();
+}
+
 // Would this branch stay closed in the job, whatever options are set? Either
 // the compiler takes an earlier arm because of the platform, or the condition
 // asks for another platform. The answer is the reason, or Option if it can open.
@@ -227,6 +245,8 @@ Analysis analyse(const AnalysisInput& in)
                 continue;
             }
             auto v = r.project.judge(s, i, origins, on, off);
+            if (v.kind == Kind::Option && dead(s, b))
+                v = {Kind::Constant, {}, false};
             if (v.kind == Kind::Option) {
                 Kind why = Kind::Platform;
                 for (auto& rec : records)

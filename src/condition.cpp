@@ -29,8 +29,6 @@ bool holds(const Need& n, const MacroState& s)
 
 namespace {
 
-constexpr size_t most_ways = 16;
-
 struct Node {
     enum Type { Unknown, Number, Name, IsDefined, Not, And, Or, Compare } type = Unknown;
     long value = 0;
@@ -317,6 +315,7 @@ bool settle(const std::vector<Need>& needs, Settings& out)
             if (n.op >= Need::Eq)
                 for (long d : {0l, 1l, -1l})
                     tries.push_back(long(static_cast<unsigned long>(n.value) + static_cast<unsigned long>(d)));
+        tries.push_back(-1); // X && X < 1
         auto fits = [&](const std::optional<long>& v) {
             return std::all_of(list.begin(), list.end(), [&](const Need& n) { return holds(n, {v.has_value(), v}); });
         };

@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <atomic>
 #include <filesystem>
+#include <map>
+#include <mutex>
 #include <optional>
 #include <thread>
 
@@ -25,7 +27,7 @@ void mark(Lines& l, size_t n)
 class OutputReader {
 public:
     OutputReader(const Command& c, std::string root, std::string build, bool definitions)
-        : command_(c), root_(std::move(root)), build_(std::move(build)), detailed_(definitions) {}
+        : command_(&c), root_(std::move(root)), build_(std::move(build)), detailed_(definitions) {}
 
     std::map<std::string, Lines> files; // relative to root
     std::unordered_map<std::string, int> macros;
@@ -66,7 +68,7 @@ private:
         std::string file;
     };
 
-    const Command& command_;
+    const Command* command_;
     std::string root_, build_, rest_;
     bool detailed_;
     std::unordered_map<std::string, Place> places_;
@@ -145,7 +147,7 @@ private:
         if (!path.empty() && path[0] == '<')
             return {nullptr, path.rfind("<command", 0) == 0 ? FromCommand : FromCompiler, {}};
         std::error_code ec;
-        std::string s = real_path(command_, path);
+        std::string s = real_path(*command_, path);
         if (!fs::is_regular_file(s, ec))
             return {nullptr, FromOutside, s};
         if (!build_.empty() && s.rfind(build_ + "/", 0) == 0)
@@ -214,6 +216,54 @@ void add_command_line(const std::vector<std::string>& args, OutputReader& r, boo
     }
 }
 
+// GCC does not expand __COUNTER__ in an #if while it keeps the macros as they
+// are. Such a file is read twice. The full preprocessor is always right about
+// what it prints, but a branch with nothing in it but EMPTY_MACRO(x) leaves no
+// trace. The second run has a wrong __COUNTER__ and shows those. It is believed
+// where the first one is silent: no other arm of the chain was printed, and no
+// condition of the chain asks for the counter.
+void add_silent(Lines& printed, const Lines& other, const Scan& s)
+{
+    auto in = [](const Lines& l, int n) { return size_t(n) < l.size() && l[size_t(n)]; };
+    std::vector<char> a(s.branches.size()), b(s.branches.size());
+    std::map<int, bool> open; // by chain: nothing speaks against the second run
+    for (size_t i = s.branches.size(); i-- > 0;) { // children come later
+        const Branch& x = s.branches[i];
+        for (int l : x.own) {
+            a[i] |= in(printed, l);
+            b[i] |= in(other, l);
+        }
+        if (x.parent >= 0) {
+            a[size_t(x.parent)] |= a[i];
+            b[size_t(x.parent)] |= b[i];
+        }
+        const bool fine = !a[i] && x.cond.find("__COUNTER__") == x.cond.npos;
+        open.emplace(x.chain, true).first->second &= fine;
+    }
+    for (size_t i = 0; i < s.branches.size(); ++i) {
+        const Branch& x = s.branches[i];
+        if (a[i] || !b[i] || !open[x.chain] || (x.parent >= 0 && !a[size_t(x.parent)]))
+            continue;
+        a[i] = true;
+        for (int l : x.own)
+            if (in(other, l))
+                mark(printed, size_t(l));
+    }
+}
+
+const Scan& scan_of(const std::string& file)
+{
+    static std::mutex lock;
+    static std::map<std::string, Scan> all;
+    std::lock_guard l(lock);
+    const auto it = all.find(file);
+    if (it != all.end())
+        return it->second;
+    std::string text;
+    read_file(file, text);
+    return all.emplace(file, scan_source(text)).first->second;
+}
+
 std::string first_error(const std::string& text)
 {
     std::string any;
@@ -245,6 +295,24 @@ Preprocessed preprocess(const Command& c, const std::string& root, const std::st
     OutputReader reader(c, root, build, definitions);
     ProcessResult p = run_process(args, c.dir, [&](std::string_view s) { reader.feed(s); });
     reader.finish();
+    if (p.status != 0 && p.errors.find("__COUNTER__ expanded inside directive") != p.errors.npos) {
+        std::vector<std::string> full = args;
+        std::erase(full, "-fdirectives-only");
+        OutputReader printed(c, root, build, definitions);
+        p = run_process(full, c.dir, [&](std::string_view s) { printed.feed(s); });
+        printed.finish();
+        if (p.status == 0) {
+            args.push_back("-D__COUNTER__=0");
+            OutputReader other(c, root, build, false);
+            p = run_process(args, c.dir, [&](std::string_view s) { other.feed(s); });
+            other.finish();
+            args.pop_back();
+            for (auto& [f, l] : printed.files)
+                if (auto x = other.files.find(f); x != other.files.end())
+                    add_silent(l, x->second, scan_of(root + "/" + f));
+        }
+        reader = std::move(printed);
+    }
     if (p.status != 0)
         r.problem = first_error(p.errors);
     else if (reader.markers == 0)

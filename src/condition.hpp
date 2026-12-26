@@ -31,6 +31,7 @@ bool holds(const Need& n, const MacroState& s);
 // together. Parts that cannot be worked out are left out, so the caller has to
 // check with a compiler. Empty when there is no way.
 using Ways = std::vector<std::vector<Need>>;
+constexpr size_t most_ways = 16; // more are left out
 // now: the values that macros have, for a comparison of two of them.
 Ways solve(const std::string& cond, bool want, const MacroTable& now = {});
 Ways solve(const Branch& b, bool want, const MacroTable& now = {}); // the condition of one arm, not of those before it

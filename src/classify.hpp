@@ -6,6 +6,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <string_view>
 #include <vector>
 
 // Why a never-entered branch is or is not a finding.
@@ -55,6 +56,7 @@ public:
     bool configured(const std::string& m) const { return configured_.count(m) != 0 || autoconf_.count(m) != 0; }
 
 private:
+    void note_origin(const Scan& s, int branch, const std::string& m, std::string_view define);
     void read_build_file(const std::string& rel, const std::string& text);
 
     std::set<std::string> tested_;
@@ -62,7 +64,9 @@ private:
     std::map<std::string, std::string> offered_;  // option(X) and -DX in build files
     std::set<std::string> asked_;                 // the option() ones of those
     std::set<std::string> fixed_;                 // #define X without a guard, or a computed default
-    std::map<std::string, std::set<std::string>> made_by_; // for those, names in the conditions around the lines, "" for a line without any
+    // For those, and for what they are made of: the names in the conditions
+    // around the lines or, without any, in the body. "" stands for a plain value.
+    std::map<std::string, std::set<std::string>> made_by_;
     std::set<std::string> results_;               // NAME in check_c_source_compiles(... NAME)
     std::set<std::string> configured_;            // #cmakedefine X, or #undef X in a template
     std::set<std::string> autoconf_;   // AC_DEFINE([X], ...), an option as often as a result

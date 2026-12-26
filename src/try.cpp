@@ -233,7 +233,7 @@ public:
         std::string root, build;
         std::vector<Command> commands;
         std::vector<std::vector<std::string>> reads;
-        std::vector<std::set<Site>> close; // #if lines that the command gets to
+        std::vector<std::map<Site, int>> close; // #if lines: 2 if the command gets to it, 1 if it may
         std::vector<size_t> cost;          // lines that the preprocessor lets through
         std::vector<Lines> own;            // what is compiled of the source file itself
         std::vector<std::string> problems;
@@ -277,6 +277,12 @@ public:
                             b.words.insert(w);
             });
             return b.words.count(name) != 0;
+        }
+
+        int near(size_t i, const Place& p) const
+        {
+            const auto x = close[i].find({p.file, p.line});
+            return x == close[i].end() ? 0 : x->second;
         }
 
         const Base& base(size_t i) const { return bases[i]; }
@@ -464,7 +470,7 @@ private:
                 const std::string& file = f_.commands[i].file;
                 const bool own = file.ends_with(p.file);
                 const auto unused = own ? 0 : std::count_if(macros.begin(), macros.end(), [&](auto& m) { return !f_.mentions(i, m); });
-                return std::tuple(!own, !f_.close[i].count({p.file, p.line}), unused, fs::path(file).stem() != fs::path(p.file).stem(), f_.cost[i]);
+                return std::tuple(!own, -f_.near(i, p), unused, fs::path(file).stem() != fs::path(p.file).stem(), f_.cost[i]);
             };
             std::vector<std::pair<decltype(rank(0)), size_t>> order;
             for (size_t i : all)
@@ -481,9 +487,9 @@ private:
     bool another()
     {
         const Place& p = g_.places[0];
-        for (const bool close : {true, false})
+        for (const int close : {2, 1, 0})
             for (size_t i = 0; i < f_.commands.size(); ++i)
-                if (std::find(f_.reads[i].begin(), f_.reads[i].end(), p.file) != f_.reads[i].end() && f_.close[i].count({p.file, p.line}) == size_t(close)
+                if (std::find(f_.reads[i].begin(), f_.reads[i].end(), p.file) != f_.reads[i].end() && f_.near(i, p) == close
                     && !used_.count(i) && f_.usable(i)) {
                     chosen_ = {i};
                     used_.insert(i);
@@ -765,7 +771,15 @@ private:
     // may a project file have the last word about one of these macros
     bool touches(const Settings& s) const
     {
-        return std::any_of(s.begin(), s.end(), [&](auto& x) { return from_project_.count(x.first) != 0; });
+        return std::any_of(s.begin(), s.end(), [&](auto& x) {
+            if (from_project_.count(x.first))
+                return true;
+            if (x.second)
+                return false;
+            // -DX is gone, now #ifndef X, #define X comes to life
+            const auto& all = names_.defines(x.first);
+            return std::any_of(all.begin(), all.end(), [&](const Site& d) { return read_.count(d.file) != 0; });
+        });
     }
 
     static std::string change_name(const Settings& s, const std::vector<size_t>& which) { return join(to_flags(s)) + " " + std::to_string(which.size()); }
@@ -1060,13 +1074,21 @@ private:
         for (size_t i = begin; i < end; ++i)
             if (hash_error(all[i].text) || asks_for_file(all[i].text))
                 return State::Refused;
+        for (size_t i = begin; i < end; ++i)
+            if (!all[i].earlier.empty() && all[i].earlier != all[i].file && second_main(all[i].text))
+                return State::Elsewhere;
         for (size_t i = begin; i < end; ++i) {
             const CompilerError& e = all[i];
             if (!inside(g_, e))
                 continue;
+            // void attach(HINSTANCE h): GCC takes it for a variable and says the reason after that
+            if (e.text.find("' declared void") != e.text.npos
+                && std::any_of(all.begin() + long(begin), all.begin() + long(end), [&](auto& x) { return &x != &e && x.file == e.file && x.line == e.line; }))
+                continue;
             State now = State::Broken;
             const Missing m = missing_names(e.text);
-            if (uses_value(s, e) || compiler_word(e.text) || wants_flag(e.text) || instead_of_option(m.names.empty() ? word_before(e.text) : m.names[0]))
+            if (uses_value(s, e) || e.text.find("static assertion failed") != e.text.npos || e.text.find("static_assert failed") != e.text.npos
+                || (!m.names.empty() && caught(m.names[0], e)) || compiler_word(e.text) || wants_flag(e.text) || instead_of_option(m.names.empty() ? word_before(e.text) : m.names[0]))
                 now = State::Refused;
             else if (microsoft_line(e))
                 now = State::Foreign;
@@ -1077,7 +1099,7 @@ private:
             else if (!m.owner.empty())
                 now = names_.definitions(m.owner).empty() && m.owner.find('<') == m.owner.npos ? State::Foreign : State::Broken;
             else if (!m.names.empty() && std::all_of(m.names.begin(), m.names.end(), [&](auto& n) { return names_.definitions(n).empty(); })) {
-                now = names_.foreign(m.names[0]) || from_elsewhere(m.names[0]) ? State::Foreign : State::Unnamed;
+                now = names_.foreign(m.names[0]) || from_elsewhere(m.names[0]) || vendored(e.file) ? State::Foreign : State::Unnamed;
                 if (const Site& d = names_.documented(m.names[0]); now == State::Unnamed && d.line) {
                     now = State::Refused;
                     hint_ = m.names[0] + " is for you to define, see the comment in " + d.file + ":" + std::to_string(d.line);
@@ -1158,6 +1180,59 @@ private:
         return std::any_of(words.begin(), words.end(), [&](auto& w) { return w == f || (f.size() > 4 && w.ends_with(f)); });
     }
 
+    // tests.c with a main() of its own, unless a test framework brings one: with
+    // the option changed it is another program.
+    static bool second_main(const std::string& error)
+    {
+        const std::string_view start = "redefinition of '";
+        size_t at = error.find(start);
+        if (at == error.npos)
+            return false;
+        at += start.size();
+        if (error.compare(at, 4, "int ") == 0)
+            at += 4;
+        return error.compare(at, 5, "main(") == 0 || error.compare(at, 5, "main'") == 0;
+    }
+
+    // WITH_LIBTINY and #include <tiny.h>, which is third_party/libtiny/tiny.h:
+    // projects often keep only the part of a library that they need without the
+    // option. Who switches it on has all of it installed.
+    bool vendored(const std::string& file)
+    {
+        static const std::set<std::string> folders = {"third_party", "third-party", "thirdparty", "3rd_party", "3rd-party", "3rdparty", "3party", "vendor", "vendored", "external",
+                                                      "externals", "extern", "deps", "contrib", "bundled", "submodules", "subprojects"};
+        const auto s = f_.a.project.sources.find(file);
+        if (s == f_.a.project.sources.end())
+            return false;
+        const std::set<std::string> words = option_words();
+        for (const Place& p : g_.places) {
+            if (p.file != file)
+                continue;
+            for (int l = p.line; l <= p.end && size_t(l) <= s->second.lines.size(); ++l) {
+                std::string_view rest;
+                if (directive(s->second.lines[size_t(l) - 1], &rest) != "include")
+                    continue;
+                const size_t b = rest.find_first_of("<\""), e = b == rest.npos ? b : rest.find_first_of(">\"", b + 1);
+                if (e == rest.npos)
+                    continue;
+                const std::string name(rest.substr(b + 1, e - b - 1));
+                for (auto& [f, scan] : f_.a.project.sources) {
+                    if (!("/" + f).ends_with("/" + name))
+                        continue;
+                    bool kept = false;
+                    for (const fs::path& part : fs::path(f)) {
+                        std::string w = part.string();
+                        std::transform(w.begin(), w.end(), w.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+                        if (kept && (words.count(w) || words.count("lib" + w) || (w.starts_with("lib") && words.count(w.substr(3)))))
+                            return true;
+                        kept |= folders.count(w) != 0;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
     // Is the missing header one that would stand in a folder of the project?
     bool our_folder(const std::string& error) const
     {
@@ -1171,7 +1246,11 @@ private:
     }
 
     // "exception handling disabled, use '-fexceptions' to enable"
-    static bool wants_flag(const std::string& error) { return error.find("use '-f") != error.npos || error.find("exceptions disabled") != error.npos; }
+    static bool wants_flag(const std::string& error)
+    {
+        return error.find("use '-f") != error.npos || error.find("with '-fno-") != error.npos || error.find("exceptions disabled") != error.npos
+            || error.find("requires -f") != error.npos;
+    }
 
     static std::string word_before(const std::string& error)
     {
@@ -1214,6 +1293,19 @@ private:
         return d.line != 0;
     }
 
+    // Without exceptions GCC does not know e in catch (error& e).
+    bool caught(const std::string& name, const CompilerError& e) const
+    {
+        const auto it = f_.a.project.sources.find(e.file);
+        if (it == f_.a.project.sources.end()
+            || std::none_of(chosen_.begin(), chosen_.end(), [&](size_t i) { return std::count(f_.commands[i].args.begin(), f_.commands[i].args.end(), "-fno-exceptions"); }))
+            return false;
+        for (int l = e.line, far = 0; l > 0 && far < 20; --l, ++far)
+            if (const auto ids = identifiers(it->second.lines[size_t(l) - 1]); std::count(ids.begin(), ids.end(), "catch"))
+                return std::count(ids.begin(), ids.end(), name) != 0;
+        return false;
+    }
+
     // __declspec(align(16)): "align" is not declared, but the line is for
     // Microsoft's compiler.
     bool microsoft_line(const CompilerError& e)
@@ -1221,8 +1313,12 @@ private:
         auto it = f_.a.project.sources.find(e.file);
         if (it == f_.a.project.sources.end() || e.line < 1 || size_t(e.line) > it->second.lines.size())
             return false;
-        const auto ids = identifiers(it->second.lines[size_t(e.line) - 1]);
-        return std::any_of(ids.begin(), ids.end(), [&](auto& w) { return (w == "__declspec" || w == "__try" || w == "__except") && names_.defines(w).empty(); });
+        const std::string& l = it->second.lines[size_t(e.line) - 1];
+        const auto ids = identifiers(l);
+        if (std::any_of(ids.begin(), ids.end(), [&](auto& w) { return (w == "__declspec" || w == "__try" || w == "__except") && names_.defines(w).empty(); }))
+            return true;
+        const size_t a = l.find("__asm "); // __asm int 3, but not __asm volatile (
+        return a != l.npos && (a == 0 || !is_word(l[a - 1])) && l.find('(', a) == l.npos && l.find("volatile", a) == l.npos && l.find("goto", a) == l.npos;
     }
 
     // using ::RE; where another arm of the same #if defines RE: this arm wants
@@ -1718,12 +1814,18 @@ int run_try(const TryOptions& o)
                 facts.reads[i].push_back(f);
                 const Scan& s = r.project.sources.at(f);
                 for (const Place* x : w->second) {
+                    auto seen = [&lines = l](const Branch& b) {
+                        return std::any_of(b.own.begin(), b.own.end(), [&](int line) { return size_t(line) < lines.size() && lines[size_t(line)]; });
+                    };
                     int b = s.branches[x->branch].parent;
+                    const bool sure = b < 0 || !s.branches[size_t(b)].own.empty();
                     while (b >= 0 && s.branches[size_t(b)].own.empty())
                         b = s.branches[size_t(b)].parent;
-                    auto seen = [&lines = l](int line) { return size_t(line) < lines.size() && lines[size_t(line)]; };
-                    if (b < 0 || std::any_of(s.branches[size_t(b)].own.begin(), s.branches[size_t(b)].own.end(), seen))
-                        facts.close[i].insert({f, x->line});
+                    const int chain = s.branches[x->branch].chain;
+                    if (std::any_of(s.branches.begin(), s.branches.end(), [&](const Branch& o) { return o.chain == chain && seen(o); }))
+                        facts.close[i][{f, x->line}] = 2; // it takes another arm
+                    else if (b < 0 || seen(s.branches[size_t(b)]))
+                        facts.close[i][{f, x->line}] = sure ? 2 : 1;
                 }
             }
         if (!facts.problems[i].empty())

@@ -89,6 +89,19 @@ namespace {
 // _wopen, __int64: only a compiler or its library may use these
 bool reserved(const std::string& n) { return !n.empty() && n[0] == '_'; }
 
+// Nobody calls something of their own HINSTANCE. BYTE or HANDLE could be. The
+// last line has types of shader languages.
+bool well_known(const std::string& n)
+{
+    static const std::set<std::string> all = {
+        "DWORD", "FILETIME", "HBITMAP", "HBRUSH", "HCURSOR", "HDC", "HGLRC", "HICON", "HINSTANCE", "HKEY", "HMENU", "HMODULE", "HRESULT", "HWND", "LARGE_INTEGER",
+        "LPARAM", "LPCSTR", "LPCTSTR", "LPCVOID", "LPCWSTR", "LPDWORD", "LPOVERLAPPED", "LPSTR", "LPTSTR", "LPVOID", "LPWSTR", "LRESULT", "SECURITY_ATTRIBUTES",
+        "SYSTEMTIME", "ULARGE_INTEGER", "WINAPI", "WPARAM", "WSADATA",
+        "GetLastError", "OutputDebugString", "OutputDebugStringA", "OutputDebugStringW", "QueryPerformanceCounter", "QueryPerformanceFrequency",
+        "ConstantBuffer", "RWStructuredBuffer", "StructuredBuffer", "cbuffer", "float2", "float3", "float4", "float4x4", "sampler2D"};
+    return all.count(n) != 0;
+}
+
 // depth: parentheses that are open at the start of the line
 bool looks_like_definition(const std::string& l, size_t at, std::string_view name, int depth)
 {
@@ -226,7 +239,7 @@ const Names::Entry& Names::look_up(const std::string& name)
             e.definitions.push_back({*files_[size_t(file)].first, line});
         elsewhere = x->second.elsewhere;
     }
-    e.foreign = e.definitions.empty() && (elsewhere || reserved(name));
+    e.foreign = e.definitions.empty() && (elsewhere || reserved(name) || well_known(name));
     return e;
 }
 
