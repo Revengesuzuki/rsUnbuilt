@@ -25,7 +25,7 @@ not entered, platform or compiler: 1
 1 option never built
 ```
 
-This is version 0.4.0. Expect rough edges.
+This is version 0.5.0. Expect rough edges.
 
 ## Three commands
 
@@ -81,8 +81,12 @@ Some projects set their options in a header, and that header wins over the
 command line. Then `try` makes a copy of the project out of symbolic links in
 the folder for temporary files, changes the one line there and compiles the
 copy. The output says so (`in a copy of config.h:12`). It does the same with a
-single `#define` or `#undef` in a source file when only that file reads the
-macro. Your files are not touched and the copy is removed at the end.
+single `#define` or `#undef` in a source file when the lines that read the macro
+follow in the same file. If nothing else leads into the branch, any other line
+in a source file that sets the macro is changed too, for example the one in
+front of an `#include`. Errors after that are listed under `asks for something
+else`, because your project made that choice itself. Your files are not touched
+and the copy is removed at the end.
 
 If the code does not compile, `try` looks for the reason before it blames you:
 
@@ -91,22 +95,23 @@ If the code does not compile, `try` looks for the reason before it blames you:
 | `DOES NOT COMPILE, errors inside code ...` | nothing explained the error away |
 | `DOES NOT COMPILE, uses a name that this project never defines` | could be a bug, a header or a `-D` that you have to supply, or a library |
 | `needs a second option, compiles with both` | it found the option that guards what was missing, or another one that has to be off (`with -UWITH_GNUTLS`) |
-| `asks for something else` | a header, a value, a newer language standard, your own `#error`, a name that one of your comments tells the user to define, or a function that the option's own name promises |
+| `asks for something else` | a header, a value, a compiler flag, a newer language standard, your own `#error`, a name that the user or the configure script has to define, or a function that the option's own name promises |
 | `written for another platform, a compiler or a library` | uses a type, a member or a name from somewhere else |
 | `errors in other code` | the errors are outside the option's own code, or two files define the same thing |
 
 The exit code is 1 for the first two and 2 when the project did not compile
 before anything was changed.
 
-How often is it wrong? We ran this version on 16 C and C++ projects that we had
-not looked at while writing the rules, with 438 never-built options. It raised
-29 alarms, 22 of them in one project, and we read every one. 27 were real: the
-code uses something that the project has renamed, removed or never included. The
-other 2 needed a value that only the project's configure script supplies.
+How often is it wrong? We ran this version on 17 C and C++ projects that we had
+not looked at while writing the rules, with 283 never-built options. It raised
+15 alarms and we read every one. 12 were real: the code uses something that the
+project has renamed, removed or never included. The other 3 were code for ARM
+processors and for Windows that it did not recognise as such.
 
-The run before that, on 37 other projects, gave 55 alarms with 24 wrong ones. We
-changed the rules after it, and now those projects give 34 alarms, 3 of them
-wrong. Your project may well hold a pattern that we have not met yet.
+The run before that, on 23 other projects with 393 options, gave 38 alarms with
+8 wrong ones. We changed the rules after it, and now those projects give 32
+alarms, 2 of them wrong. Your project may well hold a pattern that we have not
+met yet.
 
 `action.yml` wraps all three commands and moves the records between jobs. On
 64-bit Intel Linux it downloads the program from the release and checks its

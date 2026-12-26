@@ -61,6 +61,12 @@ again.
   two more texts in `missing_names`. Now there are 34 and 3 are wrong. The first
   run of the changed rules on 16 other projects with 438 options gave 29, 2 of
   them wrong.
+- 0.5.0, old and new program on the same records of 162 projects: 152 alarms
+  before, 149 now. Five wrong ones are gone, two real ones are new, and nothing
+  else changed its place among the alarms. `NOT TRIED` went from 44 options to 15.
+- The first run on 23 more projects with 393 options gave 38 alarms, 8 of them
+  wrong. After five more rules there are 32 and 2 are wrong. The first run of the
+  changed rules on 17 others with 283 options gave 15, 3 of them wrong.
 - 11 options that are known to be broken, in 9 projects, are kept as a check.
   All 11 are still found.
 - Time on two cores, 0.2.0 and then 0.3.0: 9 min 36 s and 3 min 17 s for a
@@ -100,6 +106,13 @@ again.
   memory. `posix_spawn` does not.
 - Clang does not know `-fno-diagnostics-show-caret`. Run the tests with both.
 
+- GCC leaves comments in with `-fdirectives-only`. An example such as
+  `#define FAST 1` inside a comment was taken for a definition up to 0.4.0.
+- Clang does not print what `-D` and `-U` on the command line say, so
+  `preprocess` reads the arguments itself.
+- A build folder next to the project holds the project's own `config.h`. Up to
+  0.4.0 its macros counted as those of a library, and options with the same
+  prefix were hidden.
 - `__has_include` and its like are answered by GCC but never printed as a
   `#define`. A record without them does not say that they are missing.
 - Most options that could not be tried stood behind an arm that something
@@ -108,11 +121,15 @@ again.
 
 ## Next
 
-1. `NOT TRIED` is down from 48 to 20 options in 107 projects. What is left needs
-   another compiler, or the project sets the macro for a header of somebody else.
-2. Known wrong alarms: a macro that only a configure script defines, a user
-   macro that has an empty default in another branch, a library without an
-   `#include`.
+1. `NOT TRIED` is down to 15 options in 162 projects. Most need another compiler
+   or a header that this system does not have. Three could be opened: a command
+   that sets the macro of an `#ifndef` around the branch, a macro that is defined
+   in the open from other fixed ones (`fixed` in `classify.cpp` gives up there),
+   and a macro whose default is another macro.
+2. Known wrong alarms: `SVE` is not known as a processor, Windows types that come
+   after an error of another kind (`variable or field declared void`), a program
+   that is built by another command when the option is off, and a library whose
+   headers are only partly in the project.
 3. From 21 January only checks and bug fixes. Last release 23 January 2027.
 
 ## Making a release

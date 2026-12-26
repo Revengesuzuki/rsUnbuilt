@@ -60,10 +60,16 @@ If another tool ships compiler-backed recording and merging before 10 January,
   such a condition is enough to keep the finding.
 - An option that promises something by its name (`FUNCTION_mul_add`,
   `X_HAS_Y`) gives no alarm when that very thing is missing.
+- A line in a source file that sets a macro for an included header is changed
+  only when nothing else opens the branch, and errors after that are no alarm.
+  The project made that choice itself.
+- `#ifndef X`, `#define X my_x` and then `my_x` itself is a default, not an
+  option. Nobody switches X off.
 - A name that nobody defines is an alarm unless something says where it comes
   from: the first word of the name in system headers, in an `#include` of a
-  library or in the option itself, or a comment that tells the user to define
-  it.
+  library or in the option itself, a comment that tells the user to define it,
+  an `#if` that asks for it next to the option, or `AC_DEFINE` and the template
+  of a configuration header.
 - The release holds one program, static, for x86-64 Linux. `prebuilt.txt` ties
   it to the exact sources, so the action never runs an old one.
 - Bugs found in other projects are not written down in this repository before

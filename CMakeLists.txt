@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(rsUnbuilt VERSION 0.4.0 LANGUAGES CXX)
+project(rsUnbuilt VERSION 0.5.0 LANGUAGES CXX)
 
 if(WIN32)
   message(FATAL_ERROR "rsUnbuilt runs on Linux and macOS only")
