@@ -385,6 +385,9 @@ static void test_conditions()
     m = missing_names("use of undeclared identifier 'x'");
     CHECK(m.owner.empty() && m.names == std::vector<std::string>{"x"});
     CHECK(missing_names("expected ';' before 'x'").names.empty());
+    CHECK(missing_names("'::down_cast' has not been declared; did you mean 'DownCast_'?").names == std::vector<std::string>{"down_cast"});
+    CHECK(missing_names("no type named 'string' in the global namespace").names == std::vector<std::string>{"string"});
+    CHECK(missing_names("'RE' has not been declared in '::'").names == std::vector<std::string>{"RE"});
 }
 
 static void test_try_harder()
@@ -392,9 +395,12 @@ static void test_try_harder()
     Sandbox b;
     b.write("config.h", "#ifndef CONFIG_H\n#define CONFIG_H\n"
                         "#define SPEED 1 /* 1 to 3 */\n"
-                        "/* #undef old */\n#undef WITH_LOG\n#endif\n");
-    b.write("CMakeLists.txt", "set(SPEED 1 CACHE STRING x)\nset(BUFFER 1 CACHE STRING x)\noption(ALPHA x)\noption(BETA x)\n");
-    b.write("types.h", "#ifdef WITH_TREE\ntypedef struct { int left; } tree;\n#endif\n");
+                        "/* #undef old */\n#undef WITH_LOG\n#define WITH_RED 1\n#endif\n");
+    b.write("CMakeLists.txt", "set(SPEED 1 CACHE STRING x)\nset(BUFFER 1 CACHE STRING x)\noption(ALPHA x)\noption(BETA x)\noption(WITH_RED x)\noption(WITH_BLUE x)\n");
+    b.write("types.h", "#ifdef WITH_TREE\ntypedef struct { int left; } tree;\n#endif\n"
+                        "#ifdef FOR_SCREENS\nvoid show(screen_t *s);\n#endif\n" // screen.h has to come first
+                        "#ifdef REMOTE\n#define near_open far_open\n#endif\nint near_open(int a);\nint far_open(long b);\n");
+    b.write("screen.h", "typedef int screen_t;\n");
     b.write("a.c", "#include \"config.h\"\n#include \"types.h\"\n"
                    "#ifdef WITH_WALK\nint walk(tree *t) { return t->left; }\n#endif\n" // needs WITH_TREE
                    "#if SPEED == 3\nint fast = missing_fast;\n#endif\n"                  // set in config.h
@@ -405,6 +411,13 @@ static void test_try_harder()
                    "#ifdef STRICT\n#ifndef CHECKS\n#error \"STRICT needs CHECKS\"\n#endif\nint strict;\n#endif\n"
                    "#ifdef EXPLORER\nDWORD window;\n#endif\n#ifdef _WIN32\nstatic DWORD other(void);\n#endif\n"
                    "#ifdef CALLS\nint calls(void) { return not_declared(); }\n#endif\n"
+                   "#ifdef FUNCTION_mul_fast\nint product(void) { return mul_fast(2, 3); }\n#endif\n" // the option is a promise
+                   "#undef BY_HAND\n#ifdef BY_HAND\nint by_hand;\n#endif\n" // switched in the file itself
+                   "#ifdef __STDC__\n#ifndef OTHER_THIRD\n#define THIRD 1\n#endif\n#endif\n"
+                   "#if THIRD\nint third;\n#elif defined(FOURTH)\nint fourth = missing_fourth;\n#endif\n"
+                   "#define FIRST\n#ifdef FIRST\nint first;\n#elif defined(SECOND)\nint second = missing_second;\n#endif\n"
+                   "#ifndef MODE_SAFE\n#define MODE_SAFE 7\n#endif\n#ifndef MODE\n#define MODE 1\n#endif\n#if MODE == MODE_SAFE\nint safe;\n#endif\n"
+                   "#if WITH_RED\nint lamp = 1;\n#elif WITH_BLUE\nint blue;\n#endif\n#if WITH_BLUE\nchar lamp = 2;\n#endif\n" // one of them
                    "int main(void) { return 0; }\n");
     const std::string cc = std::string(CXX).find("clang") != std::string::npos ? "clang" : "gcc";
     b.database("one", {"a.c"}, "-std=c99", cc);
@@ -412,10 +425,15 @@ static void test_try_harder()
     auto o = b.run({"try", "one.rsu.json", "-p", "one"});
     CHECK(o.code == 1);
     CHECK(o.has("  WITH_WALK  (-DWITH_WALK with -DWITH_TREE, entered 1 of 1)"));
+    CHECK(o.has("  WITH_BLUE  (-DWITH_BLUE with -UWITH_RED in a copy of config.h:6, entered "));
     CHECK(o.has("  STRICT  (-DSTRICT with -DCHECKS, entered 1 of 1)"));
     CHECK(o.has("  SPEED  (-DSPEED=3 in a copy of config.h:3, entered 1 of 1)\n    a.c:7: "));
     CHECK(o.has("  WITH_LOG  (-DWITH_LOG in a copy of config.h:5, entered 1 of 1)"));
     CHECK(o.has("  ALPHA + BETA off  (-DALPHA -UBETA, entered 1 of 1)"));
+    CHECK(o.has("  BY_HAND  (-DBY_HAND in a copy of a.c:39, entered 1 of 1)"));
+    CHECK(o.has("  SECOND  (-UFIRST -DSECOND in a copy of a.c:53, entered 1 of 1)\n    a.c:57: "));
+    CHECK(o.has("  FOURTH  ("));
+    CHECK(o.has("  MODE + MODE_SAFE  (-DMODE=7, entered 1 of 1)"));
     auto after = [&](const char* title, const char* what) {
         const size_t t = o.text.find(title), w = o.text.find(what);
         return t != o.text.npos && w != o.text.npos && t < w && o.text.find("\n", t) + 1 <= w && o.text.find(": ", o.text.find("\n", t)) != o.text.npos;
@@ -423,11 +441,32 @@ static void test_try_harder()
     CHECK(after("uses a name that this project never defines", "  PID  (-DPID"));
     CHECK(after("uses a name that this project never defines", "  CALLS  (-DCALLS"));
     CHECK(after("asks for something else", "  BUFFER  (-DBUFFER"));
+    CHECK(after("asks for something else", "  FUNCTION_mul_fast  (-DFUNCTION_mul_fast"));
+    CHECK(after("asks for something else", "  FOR_SCREENS  (-DFOR_SCREENS") && o.has("screen_t is in screen.h, which is not included"));
+    CHECK(after("errors in other code", "  REMOTE  (-DREMOTE"));
     CHECK(after("written for another platform", "  EXPLORER  (-DEXPLORER"));
 
     // the project was not touched and the copy is gone
     std::string text;
     CHECK(read_file((b.dir / "config.h").string(), text) && text.find("#define SPEED 1 /*") != text.npos);
+}
+
+static void test_closed()
+{
+    Sandbox b;
+    b.write("a.cpp", "#ifdef __cplusplus\n#define ARCH_CPP 1\n#endif\n"
+                     "#if ARCH_CPP\nint a;\n#elif defined(BOARD)\nint b;\n#endif\n"           // the compiler takes the first arm
+                     "#ifdef _MSC_VER\nint c;\n#elif defined(SMALL)\nint d;\n#endif\n"           // not here
+                     "#if ARCH_CPP && !defined(NO_FAST)\nint e;\n#elif defined(SLOW)\nint f;\n#endif\n" // -DNO_FAST opens it
+                     "#ifdef EXPORTS\n#ifdef _MSC_VER\nint g;\n#elif defined(__has_builtin)\nint h;\n#endif\n#endif\n"
+                     "#if defined(LATER) && 0\nint i;\n#endif\n");
+    b.database("one", {"a.cpp"}, "");
+    CHECK(b.run({"record", "-p", "one", "--job", "one"}).code == 0);
+    auto o = b.run({"report", "one.rsu.json", "--all"});
+    CHECK(!o.has("BOARD  1 branch") && o.has("a.cpp:6 "));
+    CHECK(o.has("SMALL  1 branch") && o.has("SLOW  1 branch"));
+    CHECK(o.has("EXPORTS  1 branch, 1 line"));
+    CHECK(!o.has("LATER  1 branch"));
 }
 
 static void test_try()
@@ -440,7 +479,8 @@ static void test_try()
 
     Sandbox b;
     b.write("h.h", "#ifndef LIMIT\n#define LIMIT 1\n#endif\n"
-                   "#ifdef IN_HEADER\ninline int h() { return missing_h; }\n#endif\n");
+                   "#ifdef IN_HEADER\ninline int h() { return missing_h; }\n#endif\n"
+                   "#ifdef STUCK\n#endif\n");
     b.write("a.cpp", "#include \"h.h\"\n"
                      "#ifdef BAD\nint a = missing_a;\n#endif\n"
                      "#ifdef GOOD\nint b = 1;\n#endif\n"
@@ -494,6 +534,7 @@ int main()
     test_indented();
     test_baseline();
     test_conditions();
+    test_closed();
     test_try();
     test_try_harder();
     test_line_directive();
