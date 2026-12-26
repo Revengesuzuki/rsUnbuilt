@@ -149,6 +149,22 @@ static void test_commands()
     CHECK(!c[1].problem.empty());
     CHECK(c[2].skip);
 
+    // what CMake writes for C++ modules, and options that would leave files behind
+    b.write("there.modmap", "-x c++-module\n");
+    b.write("mod/compile_commands.json",
+            "[{\"directory\": \"..\", \"file\": \"a.cpp\", \"command\": \"g++ -fmodules-ts -fmodule-mapper=a.o.modmap -MD -fdeps-format=p1689r5 -x c++ -c a.cpp\"},"
+            " {\"directory\": \"..\", \"file\": \"b.cpp\", \"command\": \"g++ -fmodule-mapper=there.modmap @there.modmap @b.o.modmap -c -- b.cpp\"},"
+            " {\"directory\": \"..\", \"file\": \"c.c\", \"command\": \"gcc --coverage -ftime-trace=x -fstack-usage -fdump-tree-all -fdiagnostics-format=json -aux-info c.txt -c c.c\"},"
+            " {\"directory\": \"..\", \"file\": \"d.F95\", \"command\": \"gfortran -c d.F95\"},"
+            " {\"directory\": \"..\", \"file\": \"e.c\", \"command\": \"/usr/bin/cmake -E env X=1 gcc -c e.c\"}]");
+    c = load_commands((b.dir / "mod").string() + "/compile_commands.json");
+    CHECK(c.size() == 5);
+    CHECK(c[4].args == (std::vector<std::string>{"/usr/bin/cmake", "-E", "env", "X=1", "gcc", "e.c"}));
+    CHECK(c[0].args == (std::vector<std::string>{"g++", "-fmodules-ts", "-x", "c++", "a.cpp"}));
+    CHECK(c[1].args == (std::vector<std::string>{"g++", "-fmodule-mapper=there.modmap", "-x", "c++-module", "b.cpp"}));
+    CHECK(c[2].args == (std::vector<std::string>{"gcc", "c.c"}));
+    CHECK(c[3].skip);
+
     // Apple builds for two processors in one command
     b.write("fat/compile_commands.json",
             "[{\"directory\": \"..\", \"file\": \"a.c\", \"command\": \"clang -arch x86_64 -DP -arch arm64 -c a.c\"},"
@@ -166,6 +182,47 @@ static void test_commands()
     CHECK(o.code == 1 && o.has("EXTRA") && !o.has("__x86_64__") && !o.has("__arm64__"));
     CHECK(b.run({"try", "two.rsu.json", "-p", "two"}).code == 1);
 #endif
+}
+
+// The header is read again for each file. The precompiled one hides its
+// branches, and it is not there before a build.
+static void test_precompiled()
+{
+    Sandbox b;
+    b.write("pch/all.h", "#pragma once\n#include \"../more.h\"\n#ifdef __cplusplus\n#define ALL 1\n#endif\n");
+    b.write("more.h", "#ifdef IN_HEADER\nint h;\n#endif\n");
+    b.write("a.cpp", "#ifndef ALL\n#error no header\n#endif\n#ifdef TRACE\nint t = \"x\";\n#endif\nint a;\n");
+    auto entry = [&](const std::string& file, const std::string& flags) {
+        return "{\"directory\": \"..\", \"file\": " + json_quote(file) + ", \"command\": " + json_quote(CXX " " + flags + " -c " + file) + "}";
+    };
+#ifdef __clang__
+    const std::vector<std::string> make = {"-x c++-header -o p/all.h.pch", "-Xclang -emit-pch -x c++-header -o p/all.h.pch"}; // Meson, CMake
+    const std::string use = "-include-pch p/all.h.pch";
+#else
+    const std::vector<std::string> make = {"-x c++-header -o p/all.h.gch"};
+    const std::string use = "-Ip -fpch-preprocess -include all.h";
+#endif
+    for (auto& flags : make) {
+        b.write("db/compile_commands.json", "[" + entry("pch/all.h", flags) + "," + entry("a.cpp", use) + "]");
+        CHECK(b.run({"record", "-p", "db", "--job", "one"}).code == 0);
+        auto o = b.run({"report", "one.rsu.json"});
+        CHECK(o.code == 1 && o.has("IN_HEADER  1 branch") && o.has("2 options never built"));
+        o = b.run({"try", "one.rsu.json", "-p", "db"});
+        CHECK(o.code == 1 && o.has("a.cpp:5: ") && o.has("IN_HEADER  (-DIN_HEADER, entered 1 of 1)"));
+        CHECK(!fs::exists(b.dir / "p"));
+    }
+    // CMake has a header of its own that includes the others, next to an empty source file
+    b.write("db/pch.hxx", "#include \"" + (b.dir / "pch/all.h").string() + "\"\n");
+    b.write("db/pch.hxx.cxx", "/* made by CMake */\n");
+    const std::string pch = "-include " + (b.dir / "db/pch.hxx").string();
+#ifdef __clang__
+    const std::string flags = "-Xclang -emit-pch -Xclang -include -Xclang db/pch.hxx -x c++-header -o db/pch.hxx.pch";
+#else
+    const std::string flags = "-x c++-header -include db/pch.hxx -o db/pch.hxx.gch";
+#endif
+    b.write("db/compile_commands.json", "[" + entry("db/pch.hxx.cxx", flags) + "," + entry("a.cpp", pch) + "]");
+    CHECK(b.run({"record", "-p", "db", "--job", "one"}).code == 0);
+    CHECK(b.run({"try", "one.rsu.json", "-p", "db"}).has("IN_HEADER  (-DIN_HEADER, entered 1 of 1)"));
 }
 
 static void test_rule()
@@ -193,7 +250,10 @@ static void test_rule()
             "#ifdef GET_NAMES\nint b5;\n#endif\n#ifdef LOUD\nint b6;\n#endif\n#undef LOUD\n" // 53, 56
             "#ifdef notdef\nint b7;\n#endif\n" // 60
             "#ifdef MY_F_TAKES_TEXT\nint b8;\n#endif\n" // 63
-            "#ifdef GL_VERSION_3_2\nint b9;\n#endif\n"); // 66
+            "#ifdef GL_VERSION_3_2\nint b9;\n#endif\n" // 66
+            "#ifdef __mips__\n#define CPU_IS_BIG 1\n#endif\n#ifndef CPU_IS_BIG\n#define CPU_IS_BIG 0\n#endif\n"
+            "#if CPU_IS_BIG\nint c1;\n#endif\n" // 75
+            "#ifdef TOOLKIT_VERSION\nint c2;\n#endif\n"); // 78
     b.write("table.inc", "#ifdef GET_NAMES\nint c;\n#endif\n#undef GET_NAMES\n");
     Project p;
     p.load(b.dir.string());
@@ -222,6 +282,14 @@ static void test_rule()
     CHECK(at(60).kind == Kind::Constant);
     CHECK(at(63).kind == Kind::Probe);
     CHECK(at(66).kind == Kind::External);
+    CHECK(at(75).kind == Kind::Derived);
+    CHECK(at(78).kind == Kind::External);
+    b.write("abstract.h", "// how it looks\n#undef LIB_ABSTRACT_\n#ifdef LIB_ABSTRACT_\nclass list;\n#ifdef INNER\nint i;\n#endif\n\n#endif // LIB_ABSTRACT_\n\n");
+    b.write("switch.c", "#undef NOISY\n#ifdef NOISY\nint n;\n#endif\nint code;\n");
+    Project q;
+    q.load(b.dir.string());
+    CHECK(q.judge(q.sources.at("abstract.h"), 0, {}, {}, {}).kind == Kind::Constant);
+    CHECK(q.judge(q.sources.at("switch.c"), 0, {}, {}, {}).kind == Kind::Option);
     CHECK(p.declared("WITH_X") == "CMakeLists.txt:1");
     CHECK(p.declared("OLD").empty());
 }
@@ -345,6 +413,56 @@ static void test_counter()
     o = b.run({"report", "two.rsu.json", "--all"});
     CHECK(o.has("a.cpp:25  #ifndef PLAIN") && !o.has("a.cpp:27 "));
     CHECK(b.run({"try", "one.rsu.json", "-p", "one"}).code == 0);
+
+    // two more files that GCC reads wrongly in that mode, without the counter
+    b.write("c.cpp", "/* ends with *\\/ and doesn't */\n#ifdef __cplusplus\nint c;\n#endif\n#ifdef LOUD\nint loud;\n#endif\n");
+    b.database("three", {"c.cpp"}, "");
+    CHECK(b.run({"record", "-p", "three", "--job", "three"}).code == 0);
+    o = b.run({"report", "three.rsu.json"});
+    CHECK(o.code == 1 && o.has("1 option never built"));
+#if __GNUC__ >= 14 && !defined(__clang__) && defined(__x86_64__) // GCC 13 does not know better in C++
+    b.write("d.cpp", "#pragma GCC target(\"avx2\")\n#ifndef __AVX2__\n#error no\n#endif\nint d;\n");
+    b.write("e.cpp", "#pragma GCC target(\"avx2\")\n#ifdef __AVX2__\nint a;\n#else\nint b;\n#endif\n");
+    b.database("four", {"d.cpp", "e.cpp"}, "");
+    CHECK(b.run({"record", "-p", "four", "--job", "four"}).code == 0);
+    o = b.run({"report", "four.rsu.json", "--all"});
+    CHECK(o.code == 0 && o.has("e.cpp:4  #else") && !o.has("e.cpp:2 "));
+#endif
+}
+
+// #if defined(_WIN32) || defined(USE_X): the platform is one way in, the option another.
+static void test_either()
+{
+    Sandbox b;
+    b.write("CMakeLists.txt", "option(WITH_PIPES x)\noption(WITH_THREADS x)\nadd_definitions(-DWITH_THREADS)\n");
+    b.write("a.cpp", "#if defined(_WIN32) || defined(USE_WIDE)\nint wide = \"x\";\n#endif\n"          // 1
+                     "#if (defined(__sun) && defined(OLD_SUN)) || TRACE_LEVEL\nint trace;\n#endif\n"      // 4
+                     "#ifdef _WIN32\nint w;\n#elif defined(HAVE_PIPE) || defined(WITH_PIPES)\nint p;\n#endif\n" // 7, 9
+                     "#if !defined(_WIN32) && !defined(QUIET)\nint loud;\n#else\nint quiet;\n#endif\n"  // 12, 14
+                     "#if defined(_WIN32) || defined(__sun)\nint s;\n#endif\n"                         // 17
+                     "#if defined(_WIN32) || !defined(NO_CACHE)\nint cache;\n#endif\n"                  // 20
+                     "#if defined(_WIN32) || (defined(__sun) && defined(SUN_ONLY))\nint so;\n#endif\n"  // 23
+                     "#if defined(_WIN32) || !defined(WITH_THREADS)\nint single;\n#endif\n"             // 26
+                     "#if defined(_WIN32) || !defined(NEVER_OFFERED)\nint n;\n#endif\n"                  // 29
+                     "#if defined(__linux__) || defined(__APPLE__) || defined(UNUSED_HERE)\nint u;\n#endif\n" // 32
+                     "#if defined(_WIN32) || (AT_LEAST(9) && defined(TOO_NEW))\nint tn;\n#endif\n#if AT_LEAST(9) || defined(NEWEST)\nint ne;\n#endif\n"
+                     "#if defined(__cplusplus) && !defined(_WIN32)\nint l;\n#elif defined(c_plusplus)\nint c;\n#endif\n"
+                     "#if defined(__cplusplus) && defined(HAVE_FAST) && defined(WITH_FAST)\nint f;\n#endif\n#if defined(HAVE_FAST) && !defined(__cplusplus)\n#ifdef IN_C\nint in;\n#endif\n#endif\n"
+                     "#if defined(HAVE_FAST) && !defined(WITH_THREADS)\nint ft;\n#endif\n#if defined(HAVE_SLOW) && defined(WITH_SLOW)\nint sl;\n#endif\n"
+                     "#define ON_VMS 0\n#define ON_ELF 1\n#if ON_VMS && defined(FOR_VMS)\nint vm;\n#endif\n#if ON_ELF\nint el;\n#endif\n#if ON_ELF && defined(FOR_ELF)\nint fe;\n#endif\n"
+                     "#if defined(_WIN32) || defined(BUILT_HERE)\nint x;\n#endif\n#ifdef BUILT_HERE\nint y;\n#endif\n"); // 35, 38
+    b.database("one", {"a.cpp"}, "-DWITH_THREADS -DNEVER_OFFERED -DHAVE_FAST=1 '-DAT_LEAST(x)=(x<3)'");
+    CHECK(b.run({"record", "-p", "one", "--job", "one"}).code == 0);
+    auto o = b.run({"report", "one.rsu.json"});
+    CHECK(o.code == 1);
+    for (const char* x : {"USE_WIDE  1 branch", "TRACE_LEVEL  1 branch", "WITH_PIPES  1 branch", "QUIET  1 branch", "NEWEST  1 branch", "WITH_FAST  1 branch", "FOR_ELF  1 branch", "WITH_THREADS off  1 branch", "BUILT_HERE  2 branches"})
+        CHECK(o.has(x));
+    for (const char* x : {"__sun", "SUN_ONLY", "OLD_SUN", "NO_CACHE", "NEVER_OFFERED", "UNUSED_HERE", "TOO_NEW", "AT_LEAST", "c_plusplus", "IN_C", "WITH_SLOW", "HAVE_FAST", "FOR_VMS"})
+        CHECK(!o.has(std::string(x) + "  "));
+    CHECK(o.has("9 options never built"));
+    o = b.run({"try", "one.rsu.json", "-p", "one"});
+    CHECK(o.code == 1 && o.has("USE_WIDE  (-DUSE_WIDE, entered 1 of 1)") && o.has("1 option does not compile"));
+    CHECK(o.has("QUIET  (-DQUIET, entered 1 of 1)") && o.has("WITH_THREADS off  (-UWITH_THREADS") && o.has("WITH_PIPES  (-DWITH_PIPES"));
 }
 
 static void test_baseline()
@@ -527,7 +645,7 @@ static void test_not_ours()
 static void test_not_the_option()
 {
     Sandbox b;
-    b.write("CMakeLists.txt", "option(FRAMEWORK x)\noption(USE_PLUS x)\n");
+    b.write("CMakeLists.txt", "option(FRAMEWORK x)\noption(USE_PLUS x)\noption(BUILD_TEXT x)\nset(CELL_BITS 32 CACHE STRING x)\n");
     b.write("check.c", "#ifndef FRAMEWORK\nint main(void) { return alone(); }\n#endif\n");
     b.write("wrap.cpp", "#include \"check.c\"\nint main(void) { return 1; }\n");
     b.write("third_party/libtiny/include/tiny.h", "int Shrink(int a);\n");
@@ -543,13 +661,23 @@ static void test_not_the_option()
     b.write("plus.h", "#if defined(__cplusplus) && !defined(USE_PLUS)\n#define USE_PLUS\n#endif\n#ifdef USE_PLUS\nextern int plus;\n#else\nextern int minus;\n#endif\n");
     b.write("own.h", "int Present(int a);\n");
     b.write("api.h", "#ifndef API\n#ifdef AS_STATIC\n#define API static\n#else\n#define API extern\n#endif\n#endif\nAPI int api;\n");
+    b.write("cells.h", "#ifndef CELL_BITS\ntypedef unsigned cell;\n#define CELL_BITS 32\n#endif\nextern cell cells;\n"
+                       "#if CELL_BITS == 64\nextern int wide_cells;\n#endif\n#if CELL_BITS == 16\nextern int small_cells;\n#endif\n");
+    b.write("facts.cpp", "#include \"cells.h\"\n#include <sys/stat.h>\nstruct lib_stat { int a; };\nlib_stat f(struct lib_stat stat)\n{\n    return stat;\n}\n"
+                         "const char* const text[] = {\n#ifdef BUILD_TEXT\n    BUILD_TEXT\n    \"more\"\n#endif\n    \"end\"};\n"
+                         "#ifdef FSTYPE_IN_STAT\nconst char* type(const struct stat& s) { return s.st_fstype_name; }\n#endif\n"
+                         "#ifdef SORT_S\nerrno_t\nsort_s(rsize_t n);\n#endif\n#ifdef USE_CUDA\ndouble2 pair;\n#endif\n");
+    b.write("hash1.h", "#ifdef OTHER_BENCH\nREGISTER_HASH(one, 1);\n#endif\n"); // the framework is in the other header
+    b.write("hash2.h", "#ifdef OTHER_BENCH\n#include \"OtherBench.h\"\n#endif\n");
+    b.write("hash.cpp", "#include \"hash1.h\"\n#ifdef NEW_BENCH\nREGISTER_NEW(one, 1);\n#endif\n");
+    b.write("hash2.cpp", "#include \"hash2.h\"\nint hash2;\n");
     for (const char* f : {"one.cpp", "two.cpp", "three.cpp", "four.cpp"}) // more than try looks at
         b.write(f, "#define API extern\n#include \"api.h\"\n");
     b.write("open.cpp", "#include \"api.h\"\n#include \"plus.h\"\nint more,\n    and_more,\n    a_lot;\n");
-    b.database("one", {"wrap.cpp", "tiny.cpp", "one.cpp", "two.cpp", "three.cpp", "four.cpp", "open.cpp"}, "-DFRAMEWORK -DUSE_PLUS -fno-exceptions -fno-rtti -Ithird_party/libtiny/include");
+    b.database("one", {"wrap.cpp", "tiny.cpp", "one.cpp", "two.cpp", "three.cpp", "four.cpp", "open.cpp", "hash.cpp", "hash2.cpp", "facts.cpp"}, "-DFRAMEWORK -DUSE_PLUS -fno-exceptions -fno-rtti -Ithird_party/libtiny/include");
     CHECK(b.run({"record", "-p", "one", "--job", "one"}).code == 0);
     auto o = b.run({"try", "one.rsu.json", "-p", "one"});
-    CHECK(o.code == 1 && o.has("2 options do not compile"));
+    CHECK(o.code == 1 && o.has("3 options do not compile"));
     auto under = [&](const char* title, const char* option) {
         const size_t w = o.text.find(option), t = w == o.text.npos ? w : o.text.rfind("\n" + std::string(title), w);
         return t != o.text.npos && o.text.find("\n  ", t + 1) != o.text.npos && [&] {
@@ -565,6 +693,13 @@ static void test_not_the_option()
     CHECK(under("written for another platform", "  PLUGIN  ("));
     CHECK(under("DOES NOT COMPILE, uses a name", "  WITH_OWN  ("));
     CHECK(under("DOES NOT COMPILE, uses a name", "  TYPO  ("));
+    CHECK(under("DOES NOT COMPILE, uses a name", "  NEW_BENCH  ("));
+    CHECK(under("asks for something else", "  OTHER_BENCH  ("));
+    CHECK(under("asks for something else", "  CELL_BITS  ("));
+    CHECK(under("asks for something else", "  BUILD_TEXT  ("));
+    CHECK(under("written for another platform", "  FSTYPE_IN_STAT  ("));
+    CHECK(under("written for another platform", "  SORT_S  ("));
+    CHECK(under("written for another platform", "  USE_CUDA  ("));
     CHECK(under("written for another platform", "  BREAKS  ("));
     CHECK(under("written for another platform", "  SHADER  ("));
     CHECK(under("asks for something else", "  STRICT_SIZE  ("));
@@ -680,6 +815,8 @@ int main()
     test_run();
     test_indented();
     test_counter();
+    test_either();
+    test_precompiled();
     test_baseline();
     test_conditions();
     test_closed();
