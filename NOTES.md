@@ -67,8 +67,16 @@ again.
 - The first run on 23 more projects with 393 options gave 38 alarms, 8 of them
   wrong. After five more rules there are 32 and 2 are wrong. The first run of the
   changed rules on 17 others with 283 options gave 15, 3 of them wrong.
-- 11 options that are known to be broken, in 9 projects, are kept as a check.
-  All 11 are still found.
+- 0.6.0, old and new program on the same records of 200 projects: 197 alarms
+  before, 192 now. Six wrong ones are gone and a real one is new. `NOT TRIED`
+  went from 17 options to 12. Options for FreeRTOS, NuttX, Zephyr and for vector
+  units of other processors count as platforms now and left the report.
+- The first run of those rules on 28 more projects with 458 options gave 19
+  alarms, 7 of them wrong. After six more rules there are 12 and none is wrong.
+  The first run of the changed rules on 23 others with 443 options gave 14, 2 of
+  them wrong. One of the two is recognised now.
+- 27 options that are known to be broken, in 22 projects, are kept as a check.
+  All 27 are still found.
 - Time on two cores, 0.2.0 and then 0.3.0: 9 min 36 s and 3 min 17 s for a
   project with 519 options, 11 min 38 s and 8 min 45 s for the largest one.
 - The largest one again, 0.4.0, on another machine and with a log of every
@@ -113,6 +121,17 @@ again.
 - A build folder next to the project holds the project's own `config.h`. Up to
   0.4.0 its macros counted as those of a library, and options with the same
   prefix were hidden.
+- GCC gives up with `-fdirectives-only` when an `#if` expands `__COUNTER__`, as
+  in the header of a well-known benchmark library. Up to 0.5.0 a project with
+  such a file could not be recorded with GCC at all. Now the file goes through
+  the full preprocessor, and a second run with a wrong `__COUNTER__` shows the
+  branches that hold only empty macros. `add_silent` in `preprocess.cpp` says
+  when it is believed. What is left: a branch with nothing but empty macros in
+  it, whose condition depends on the counter through another macro. The library
+  itself, recorded with GCC in this way and with Clang: 126 branches, and only
+  those differ that ask for the compiler.
+- GCC mentions disabled exceptions once for each file. After that, only the
+  name in `catch (error& e)` is unknown.
 - `__has_include` and its like are answered by GCC but never printed as a
   `#define`. A record without them does not say that they are missing.
 - Most options that could not be tried stood behind an arm that something
@@ -121,15 +140,10 @@ again.
 
 ## Next
 
-1. `NOT TRIED` is down to 15 options in 162 projects. Most need another compiler
-   or a header that this system does not have. Three could be opened: a command
-   that sets the macro of an `#ifndef` around the branch, a macro that is defined
-   in the open from other fixed ones (`fixed` in `classify.cpp` gives up there),
-   and a macro whose default is another macro.
-2. Known wrong alarms: `SVE` is not known as a processor, Windows types that come
-   after an error of another kind (`variable or field declared void`), a program
-   that is built by another command when the option is off, and a library whose
-   headers are only partly in the project.
+1. `NOT TRIED` is down to 12 options in 200 projects. Most need another compiler
+   or a header that this system does not have.
+2. Known wrong alarms: a block for a different program that includes the same
+   file and brings its own macros.
 3. From 21 January only checks and bug fixes. Last release 23 January 2027.
 
 ## Making a release

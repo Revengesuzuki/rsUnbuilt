@@ -63,6 +63,10 @@ If another tool ships compiler-backed recording and merging before 10 January,
 - A line in a source file that sets a macro for an included header is changed
   only when nothing else opens the branch, and errors after that are no alarm.
   The project made that choice itself.
+- An arm that contradicts the arms before it is a constant condition, not an
+  option. No job can build it.
+- Names from a library that the project keeps only in part, under a folder such
+  as `third_party`, are no alarm. Who switches the option on has all of it.
 - `#ifndef X`, `#define X my_x` and then `my_x` itself is a default, not an
   option. Nobody switches X off.
 - A name that nobody defines is an alarm unless something says where it comes

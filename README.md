@@ -25,7 +25,7 @@ not entered, platform or compiler: 1
 1 option never built
 ```
 
-This is version 0.5.0. Expect rough edges.
+This is version 0.6.0. Expect rough edges.
 
 ## Three commands
 
@@ -43,7 +43,8 @@ In each job, after the project has been configured with
 
 This runs the job's own compiler once per source file, only as far as the
 preprocessor, and writes `gcc-debug.rsu.json`. On a project with 141 source
-files it took 2 seconds, the build itself took 24.
+files it took 2 seconds, the build itself took 24. GCC needs three runs for a
+file with `__COUNTER__` in an `#if`.
 
 In one job at the end, with all the records and a checkout of the same commit:
 
@@ -95,23 +96,24 @@ If the code does not compile, `try` looks for the reason before it blames you:
 | `DOES NOT COMPILE, errors inside code ...` | nothing explained the error away |
 | `DOES NOT COMPILE, uses a name that this project never defines` | could be a bug, a header or a `-D` that you have to supply, or a library |
 | `needs a second option, compiles with both` | it found the option that guards what was missing, or another one that has to be off (`with -UWITH_GNUTLS`) |
-| `asks for something else` | a header, a value, a compiler flag, a newer language standard, your own `#error`, a name that the user or the configure script has to define, or a function that the option's own name promises |
+| `asks for something else` | a header, a value, a compiler flag, a newer language standard, your own `#error` or `static_assert`, a name that the user or the configure script has to define, or a function that the option's own name promises |
 | `written for another platform, a compiler or a library` | uses a type, a member or a name from somewhere else |
-| `errors in other code` | the errors are outside the option's own code, or two files define the same thing |
+| `errors in other code` | the errors are outside the option's own code, two files define the same thing, or a file is another program without the option |
 
 The exit code is 1 for the first two and 2 when the project did not compile
 before anything was changed.
 
-How often is it wrong? We ran this version on 17 C and C++ projects that we had
-not looked at while writing the rules, with 283 never-built options. It raised
-15 alarms and we read every one. 12 were real: the code uses something that the
-project has renamed, removed or never included. The other 3 were code for ARM
-processors and for Windows that it did not recognise as such.
+How often is it wrong? We ran the new rules on 23 C and C++ projects that we had
+not looked at while writing them, with 443 never-built options. They raised 14
+alarms and we read every one. 12 were real: the code uses something that the
+project has renamed, removed or never included. One of the other two was code
+that needs `-frtti`, which `try` recognises now. The other was written for a
+different program that includes the same file, and that is still an alarm.
 
-The run before that, on 23 other projects with 393 options, gave 38 alarms with
-8 wrong ones. We changed the rules after it, and now those projects give 32
-alarms, 2 of them wrong. Your project may well hold a pattern that we have not
-met yet.
+The run before that, on 28 other projects with 458 options, gave 19 alarms with
+7 wrong ones. We changed the rules after it, and now those projects give 12
+alarms, none of them wrong. Your project may well hold a pattern that we have
+not met yet.
 
 `action.yml` wraps all three commands and moves the records between jobs. On
 64-bit Intel Linux it downloads the program from the release and checks its
@@ -146,6 +148,7 @@ and never set. These are not options, and the report only counts them:
 * branches behind an earlier arm of the same `#if` that this platform always
   takes, such as `#elif defined(USE_TINY)` after `#if defined(__linux__)` when
   all jobs run on Linux
+* an arm that nothing can open, such as `#elif A && B` after `#if A`
 * `#if 0`, its old spelling `#ifdef notdef`, and blocks that exist for a
   documentation tool
 
