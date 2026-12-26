@@ -129,7 +129,8 @@ again.
   when it is believed. What is left: a branch with nothing but empty macros in
   it, whose condition depends on the counter through another macro. The library
   itself, recorded with GCC in this way and with Clang: 126 branches, and only
-  those differ that ask for the compiler.
+  those differ that ask for the compiler. GCC 15 writes the message with quotes
+  around the names, GCC 14 does not. The runner `ubuntu-latest` has GCC 15.2.
 - GCC mentions disabled exceptions once for each file. After that, only the
   name in `catch (error& e)` is unknown.
 - `__has_include` and its like are answered by GCC but never printed as a

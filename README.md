@@ -182,7 +182,7 @@ always with a reason:
 
 | | |
 |---|---|
-| Linux with GCC or Clang | tested, GCC 13 and Clang 18 and the versions on GitHub's `ubuntu-latest` |
+| Linux with GCC or Clang | tested, GCC 13, 14 and 15, Clang 18 and the versions on GitHub's `ubuntu-latest` |
 | macOS with Apple Clang | the tests pass on GitHub's `macos-latest`. Two real projects were built there for `x86_64` and `arm64` in one command, and the record was the same as from two separate builds |
 | Windows | does not work, CMake stops with a message |
 | `cl.exe` and `clang-cl` | do not work, `record` ends with exit code 2 |
