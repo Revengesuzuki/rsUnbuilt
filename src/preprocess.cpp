@@ -251,6 +251,15 @@ void add_silent(Lines& printed, const Lines& other, const Scan& s)
     }
 }
 
+// "__COUNTER__ expanded inside directive with -fdirectives-only", newer versions with quotes
+bool about_counter(const std::string& errors)
+{
+    for (size_t at = errors.find("__COUNTER__"); at != errors.npos; at = errors.find("__COUNTER__", at + 1))
+        if (errors.substr(at, errors.find('\n', at) - at).find("directives-only") != errors.npos)
+            return true;
+    return false;
+}
+
 const Scan& scan_of(const std::string& file)
 {
     static std::mutex lock;
@@ -295,7 +304,7 @@ Preprocessed preprocess(const Command& c, const std::string& root, const std::st
     OutputReader reader(c, root, build, definitions);
     ProcessResult p = run_process(args, c.dir, [&](std::string_view s) { reader.feed(s); });
     reader.finish();
-    if (p.status != 0 && p.errors.find("__COUNTER__ expanded inside directive") != p.errors.npos) {
+    if (p.status != 0 && about_counter(p.errors)) {
         std::vector<std::string> full = args;
         std::erase(full, "-fdirectives-only");
         OutputReader printed(c, root, build, definitions);
