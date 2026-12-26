@@ -106,6 +106,8 @@ int run_record(const RecordOptions& o)
     std::cerr << "INCOMPLETE: " << r.failures.size() << " commands could not be recorded\n";
     for (size_t i = 0; i < r.failures.size() && i < 5; ++i)
         std::cerr << "  " << r.failures[i].first << ": " << r.failures[i].second << "\n";
+    if (std::any_of(r.failures.begin(), r.failures.end(), [](auto& f) { return f.second.find("No such file") != f.second.npos || f.second.find("no such file") != f.second.npos || f.second.find("file not found") != f.second.npos; }))
+        std::cerr << "Files are missing. Build the project first if it generates them.\n";
     return 2;
 }
 

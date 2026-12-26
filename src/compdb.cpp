@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <map>
 #include <set>
 #include <stdexcept>
 
@@ -62,6 +63,8 @@ bool expand_responses(std::vector<std::string>& args, const std::string& dir, in
             found = true;
             for (auto& x : split_command(text))
                 out.push_back(x);
+        } else if (a.size() > 1 && a[0] == '@' && a.ends_with(".modmap")) {
+            // CMake lists where C++ modules are and writes that when it builds; nobody needs it to preprocess
         } else {
             out.push_back(a);
         }
@@ -72,18 +75,35 @@ bool expand_responses(std::vector<std::string>& args, const std::string& dir, in
 
 bool starts(const std::string& s, const char* p) { return s.rfind(p, 0) == 0; }
 
-std::vector<std::string> plain_args(const std::vector<std::string>& in)
+bool fortran(std::string ext)
+{
+    std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char x) { return char(std::tolower(x)); });
+    static const std::set<std::string> all = {".f", ".for", ".ftn", ".fpp", ".f77", ".f90", ".f95", ".f03", ".f08", ".f18"};
+    return all.count(ext) != 0;
+}
+
+// Options that write a file, whatever the compiler is asked to do.
+bool writes(const std::string& a)
+{
+    for (const char* p : {"-ftime-trace", "-fstack-usage", "-fcallgraph-info", "-fdump-", "-save-stats", "--save-stats", "-ftest-coverage", "-fprofile-arcs",
+                          "-fdiagnostics-format=", "-fdiagnostics-add-output=", "-fdiagnostics-set-output=", "-fdeps-"})
+        if (starts(a, p))
+            return true;
+    return a == "--coverage" || a == "-coverage";
+}
+
+std::vector<std::string> plain_args(const std::vector<std::string>& in, const std::string& dir)
 {
     // bear can record clang's inner -cc1 call instead of the clang command
     const bool cc1 = in.size() > 1 && in[1] == "-cc1";
     std::vector<std::string> out;
     for (size_t i = 0; i < in.size(); ++i) {
         const std::string& a = in[i];
-        if (i == 0) {
+        if (i == 0 || (i == 1 && a == "-E" && fs::path(in[0]).filename().string().starts_with("cmake"))) { // cmake -E env X=1 gcc
             out.push_back(a);
             continue;
         }
-        if (a == "-o" || a == "-MF" || a == "-MT" || a == "-MQ" || a == "-MJ" || a == "-dependency-file" || a == "-serialize-diagnostics" || a == "--serialize-diagnostics" || a == "-main-file-name" || a == "-diagnostic-log-file") {
+        if (a == "-o" || a == "-MF" || a == "-MT" || a == "-MQ" || a == "-MJ" || a == "-dependency-file" || a == "-serialize-diagnostics" || a == "--serialize-diagnostics" || a == "-main-file-name" || a == "-aux-info" || a == "-diagnostic-log-file") {
             ++i;
             continue;
         }
@@ -92,6 +112,16 @@ std::vector<std::string> plain_args(const std::vector<std::string>& in)
             i += 3;
             continue;
         }
+        // CMake with Clang: the command that makes the precompiled header. It would not preprocess.
+        if (a == "-Xclang" && i + 1 < in.size() && in[i + 1] == "-emit-pch") {
+            ++i;
+            continue;
+        }
+        if (writes(a) || a == "--" || a == "--precompile" || a == "-fpch-preprocess")
+            continue;
+        std::error_code ec; // see expand_responses
+        if (starts(a, "-fmodule-mapper=") && a.ends_with(".modmap") && !fs::exists(fs::path(dir) / a.substr(16), ec))
+            continue;
         if (a == "-c" || a == "-S" || a == "-E" || a == "-pipe" || a == "-P" || a == "-fsyntax-only" || a == "-pedantic-errors" || starts(a, "-M") || (starts(a, "-W") && !starts(a, "-Wp,")) || starts(a, "-Wp,-M") || starts(a, "-save-temps") || starts(a, "--save-temps") || (starts(a, "-o") && !cc1))
             continue;
         // warnings are dropped because gcc refuses -Wunused-macros here
@@ -126,6 +156,37 @@ std::vector<std::vector<std::string>> split_architectures(const std::vector<std:
     return out;
 }
 
+// Meson says -include-pch x.pch, or -include x.h with a folder that holds
+// nothing but x.h.gch. The file is there only after a build, and it was made
+// without the switches that try adds. So the header itself is read.
+// headers: precompiled file to the header it is made from
+void open_precompiled(std::vector<std::string>& args, const std::string& dir, const std::map<std::string, std::string>& headers)
+{
+    auto header = [&](const std::string& file) {
+        const auto x = headers.find((fs::path(dir) / file).lexically_normal().string());
+        return x == headers.end() ? std::string() : x->second;
+    };
+    std::vector<std::string> folders = {""};
+    for (size_t i = 1; i < args.size(); ++i)
+        if (starts(args[i], "-I"))
+            folders.push_back(args[i].size() > 2 ? args[i].substr(2) : i + 1 < args.size() ? args[i + 1] : "");
+    for (size_t i = 1; i + 1 < args.size(); ++i) {
+        std::string found;
+        if (args[i] == "-include-pch")
+            found = header(args[i + 1]);
+        else if (args[i] == "-include")
+            for (auto& f : folders) {
+                std::error_code ec;
+                if (fs::exists(fs::path(dir) / f / args[i + 1], ec)) // CMake, which has an empty source file for it
+                    break;
+                if (found = header((fs::path(f) / (args[i + 1] + ".gch")).string()); !found.empty())
+                    break;
+            }
+        if (!found.empty())
+            args[i] = "-include", args[i + 1] = found;
+    }
+}
+
 } // namespace
 
 std::vector<Command> load_commands(const std::string& path)
@@ -142,7 +203,8 @@ std::vector<Command> load_commands(const std::string& path)
     if (j.type != Json::Array)
         throw std::runtime_error(path + ": not a list of commands");
 
-    std::vector<Command> out;
+    std::vector<Command> all, out;
+    std::map<std::string, std::string> headers;
     std::set<std::pair<std::string, std::vector<std::string>>> known;
     const std::string base = fs::absolute(path).parent_path().string();
     for (const Json& e : j.items) {
@@ -162,7 +224,7 @@ std::vector<Command> load_commands(const std::string& path)
             args = split_command(e["command"].str);
 
         std::string ext = fs::path(c.file).extension().string();
-        c.skip = ext == ".s" || ext == ".asm" || ext == ".rc" || ext == ".f" || ext == ".f90" || ext == ".F90" || ext == ".swift" || ext == ".rs";
+        c.skip = ext == ".s" || ext == ".asm" || ext == ".nasm" || ext == ".yasm" || ext == ".rc" || ext == ".swift" || ext == ".rs" || fortran(ext);
         if (args.empty() || c.file.empty()) {
             c.problem = "the entry has no command";
         } else {
@@ -173,8 +235,16 @@ std::vector<Command> load_commands(const std::string& path)
             else if (!expand_responses(args, c.dir))
                 c.problem = "response files are nested too deeply";
             else
-                c.args = plain_args(args);
+                c.args = plain_args(args, c.dir);
+            for (size_t i = 1; i + 1 < args.size(); ++i)
+                if (args[i] == "-o" && (args[i + 1].ends_with(".gch") || args[i + 1].ends_with(".pch")))
+                    headers[(fs::path(c.dir) / args[i + 1]).lexically_normal().string()] = (fs::path(c.dir) / c.file).lexically_normal().string();
         }
+        all.push_back(std::move(c));
+    }
+    for (Command& c : all) {
+        if (!headers.empty())
+            open_precompiled(c.args, c.dir, headers);
         for (auto& one : split_architectures(c.args)) {
             Command x = c;
             x.args = std::move(one);

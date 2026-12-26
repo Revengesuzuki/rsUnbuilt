@@ -98,12 +98,14 @@ bool well_known(const std::string& n)
         "LPARAM", "LPCSTR", "LPCTSTR", "LPCVOID", "LPCWSTR", "LPDWORD", "LPOVERLAPPED", "LPSTR", "LPTSTR", "LPVOID", "LPWSTR", "LRESULT", "SECURITY_ATTRIBUTES",
         "SYSTEMTIME", "ULARGE_INTEGER", "WINAPI", "WPARAM", "WSADATA",
         "GetLastError", "OutputDebugString", "OutputDebugStringA", "OutputDebugStringW", "QueryPerformanceCounter", "QueryPerformanceFrequency",
+        "errno_t", "rsize_t", // the optional part of C11
         "ConstantBuffer", "RWStructuredBuffer", "StructuredBuffer", "cbuffer", "float2", "float3", "float4", "float4x4", "sampler2D"};
     return all.count(n) != 0;
 }
 
 // depth: parentheses that are open at the start of the line
-bool looks_like_definition(const std::string& l, size_t at, std::string_view name, int depth)
+// below: the next line
+bool looks_like_definition(const std::string& l, size_t at, std::string_view name, int depth, std::string_view below)
 {
     std::string_view rest;
     if (std::string_view d = directive(l, &rest); !d.empty())
@@ -114,8 +116,8 @@ bool looks_like_definition(const std::string& l, size_t at, std::string_view nam
     while (e < l.size() && std::isspace(static_cast<unsigned char>(l[e])))
         ++e;
     const char next = e < l.size() ? l[e] : '\0';
-    if (b == 0) // a list of enum constants
-        return depth == 0 && (next == ',' || next == '=' || next == '}' || next == '\0');
+    if (b == 0) // a list of enum constants, but not the type in the line above a function's name
+        return depth == 0 && (next == ',' || next == '=' || next == '}' || (next == '\0' && (at > 0 || below.empty() || !is_word(below[0]))));
     const char prev = l[b - 1];
     if (is_word(prev)) {
         size_t w = b;
@@ -187,7 +189,7 @@ void Names::read_all()
                     Found& found = part[name];
                     found.elsewhere |= b >= 0 && foreign[size_t(b)];
                     const int line = int(i) + 1;
-                    if ((found.lines.empty() || found.lines.back().second != line) && looks_like_definition(l, at, name, depth))
+                    if ((found.lines.empty() || found.lines.back().second != line) && looks_like_definition(l, at, name, depth, i + 1 < s.lines.size() ? std::string_view(s.lines[i + 1]) : std::string_view()))
                         found.lines.push_back({int(k), line});
                 }
                 at = e;

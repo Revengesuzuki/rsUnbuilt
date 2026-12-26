@@ -519,8 +519,15 @@ private:
     {
         const std::vector<std::string> names = option_names();
         const MacroTable now = table(bodies_);
+        auto asks_for_it = [&](const std::vector<Need>& way) {
+            return std::any_of(way.begin(), way.end(), [&](const Need& n) { return std::find(names.begin(), names.end(), n.name) != names.end(); });
+        };
+        // #if defined(HAVE_PIPE) || defined(WITH_PIPES): the other way in is not about the option
+        const bool only_mine = for_option && std::any_of(w.begin(), w.end(), asks_for_it);
         std::vector<Settings> out;
         for (auto& way : w) {
+            if (only_mine && !asks_for_it(way))
+                continue;
             std::set<std::string> change;
             bool possible = true;
             for (const Need& n : way) {
@@ -1077,6 +1084,9 @@ private:
         for (size_t i = begin; i < end; ++i)
             if (!all[i].earlier.empty() && all[i].earlier != all[i].file && second_main(all[i].text))
                 return State::Elsewhere;
+        for (size_t i = begin; i < end; ++i)
+            if (const Missing m = missing_names(all[i].text); !m.names.empty() && m.owner.empty() && came_with_default(m.names[0]))
+                return State::Refused;
         for (size_t i = begin; i < end; ++i) {
             const CompilerError& e = all[i];
             if (!inside(g_, e))
@@ -1086,7 +1096,9 @@ private:
                 && std::any_of(all.begin() + long(begin), all.begin() + long(end), [&](auto& x) { return &x != &e && x.file == e.file && x.line == e.line; }))
                 continue;
             State now = State::Broken;
-            const Missing m = missing_names(e.text);
+            Missing m = missing_names(e.text);
+            if (const std::string w = m.names.empty() ? unknown_call(e) : std::string(); !w.empty())
+                m.names = {w};
             if (uses_value(s, e) || e.text.find("static assertion failed") != e.text.npos || e.text.find("static_assert failed") != e.text.npos
                 || (!m.names.empty() && caught(m.names[0], e)) || compiler_word(e.text) || wants_flag(e.text) || instead_of_option(m.names.empty() ? word_before(e.text) : m.names[0]))
                 now = State::Refused;
@@ -1097,7 +1109,7 @@ private:
             else if (first == State::NotEntered && !m.names.empty() && m.owner.empty() && promised(m.names[0]))
                 return State::Refused; // what follows is about its relatives
             else if (!m.owner.empty())
-                now = names_.definitions(m.owner).empty() && m.owner.find('<') == m.owner.npos ? State::Foreign : State::Broken;
+                now = !our_type(m.owner) && m.owner.find('<') == m.owner.npos ? State::Foreign : State::Broken;
             else if (!m.names.empty() && std::all_of(m.names.begin(), m.names.end(), [&](auto& n) { return names_.definitions(n).empty(); })) {
                 now = names_.foreign(m.names[0]) || from_elsewhere(m.names[0]) || vendored(e.file) ? State::Foreign : State::Unnamed;
                 if (const Site& d = names_.documented(m.names[0]); now == State::Unnamed && d.line) {
@@ -1293,6 +1305,50 @@ private:
         return d.line != 0;
     }
 
+    // #ifndef CELL_BITS, typedef long cell;, #define CELL_BITS 64: who sets
+    // CELL_BITS has to bring the type too.
+    bool came_with_default(const std::string& name)
+    {
+        const auto& all = names_.definitions(name);
+        for (auto& o : option_names()) {
+            const auto& defaults = names_.defines(o);
+            const bool gone = !all.empty() && std::all_of(all.begin(), all.end(), [&](const Site& d) {
+                const Scan& s = f_.a.project.sources.at(d.file);
+                for (int b = Names::branch_at(s, d.line); b >= 0; b = s.branches[size_t(b)].parent)
+                    if (const Branch& x = s.branches[size_t(b)]; x.kind == "ifndef" && x.cond == o)
+                        return std::any_of(defaults.begin(), defaults.end(), [&](const Site& y) { return y.file == d.file && x.line < y.line && y.line <= x.end; });
+                return false;
+            });
+            if (gone) {
+                hint_ = name + " comes with the default of " + o + ", see " + all[0].file + ":" + std::to_string(all[0].line);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Is there a line that declares a type of this name? A variable can have it too.
+    bool our_type(const std::string& name)
+    {
+        const auto& all = names_.definitions(name);
+        return std::any_of(all.begin(), all.end(), [&](const Site& d) {
+            const std::string& l = f_.a.project.sources.at(d.file).lines[size_t(d.line) - 1];
+            const size_t first = l.find_first_not_of(" \t");
+            bool keyword = false;
+            for (const std::string& w : identifiers(l)) {
+                if (w == name && keyword) { // struct stat {, but not struct lib_stat stat;
+                    const size_t e = l.find_first_not_of(" \t\r", l.find(name) + name.size());
+                    if (e == l.npos || l[e] == '{' || l[e] == ':')
+                        return true;
+                }
+                if (w == "typedef" || w == "using")
+                    return true;
+                keyword |= w == "struct" || w == "class" || w == "union" || w == "enum";
+            }
+            return !directive(l).empty() || (first != l.npos && l[first] == '}') || identifiers(l).size() == 1; // ALIGNED(class), and the name in the next line
+        });
+    }
+
     // Without exceptions GCC does not know e in catch (error& e).
     bool caught(const std::string& name, const CompilerError& e) const
     {
@@ -1304,6 +1360,25 @@ private:
             if (const auto ids = identifiers(it->second.lines[size_t(l) - 1]); std::count(ids.begin(), ids.end(), "catch"))
                 return std::count(ids.begin(), ids.end(), name) != 0;
         return false;
+    }
+
+    // REGISTER_HASH(name, ...) outside of a function, and nobody defines the
+    // macro. The compilers miss a type then and do not name the macro.
+    std::string unknown_call(const CompilerError& e)
+    {
+        const char* const texts[] = {"expected constructor, destructor, or type conversion before '('", "type specifier is required for all declarations",
+                                     "requires a type specifier for all declarations", "type defaults to 'int' in declaration", "type specifier missing, defaults to 'int'"};
+        auto it = f_.a.project.sources.find(e.file);
+        if (it == f_.a.project.sources.end() || e.line < 1 || size_t(e.line) > it->second.lines.size()
+            || std::none_of(std::begin(texts), std::end(texts), [&](const char* t) { return e.text.find(t) != e.text.npos; }))
+            return {};
+        const std::string& l = it->second.lines[size_t(e.line) - 1];
+        size_t b = l.find_first_not_of(" \t"), n = b;
+        while (n < l.size() && is_word(l[n]))
+            ++n;
+        const std::string w = b == l.npos ? std::string() : l.substr(b, n - b);
+        const size_t open = l.find_first_not_of(' ', n);
+        return !w.empty() && open != l.npos && l[open] == '(' && names_.definitions(w).empty() ? w : std::string();
     }
 
     // __declspec(align(16)): "align" is not declared, but the line is for
@@ -1379,7 +1454,7 @@ private:
     bool names_other_system() const
     {
         static const std::set<std::string> systems = {
-            "aix", "android", "cygwin", "freebsd", "haiku", "hpux", "ios", "mingw", "msvc", "netbsd", "openbsd", "qnx", "solaris", "wince", "windows", "win32", "win64",
+            "aix", "android", "cuda", "cygwin", "freebsd", "haiku", "hpux", "ios", "mingw", "msvc", "netbsd", "openbsd", "qnx", "solaris", "wince", "windows", "win32", "win64",
 #ifndef __linux__
             "linux",
 #endif
@@ -1440,6 +1515,15 @@ private:
         const std::string_view d = directive(l, &rest);
         if (!d.empty() && d != "define")
             return false;
+        // the option alone in a line, and the compiler stumbles over the next one
+        for (int k = e.line - 1; k > 0 && e.text.rfind("expected ", 0) == 0; --k) {
+            const std::string& above = it->second.lines[size_t(k) - 1];
+            if (above.find_first_not_of(" \t\r") == above.npos || !directive(above).empty())
+                continue;
+            if (const auto ids = identifiers(above); ids.size() == 1 && s.count(ids[0]) && above.find('(') == above.npos)
+                return true;
+            break;
+        }
         for (auto& w : identifiers(d.empty() ? std::string_view(l) : rest))
             if (s.count(w))
                 return true;

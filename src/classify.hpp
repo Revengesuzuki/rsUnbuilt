@@ -56,6 +56,8 @@ public:
     bool configured(const std::string& m) const { return configured_.count(m) != 0 || autoconf_.count(m) != 0; }
 
 private:
+    Verdict another_way(const Branch& b, const std::vector<const Branch*>& tests, Verdict otherwise, const std::map<std::string, int>& origins,
+                        const std::set<std::string>& on, const std::set<std::string>& off) const;
     void note_origin(const Scan& s, int branch, const std::string& m, std::string_view define);
     void read_build_file(const std::string& rel, const std::string& text);
 

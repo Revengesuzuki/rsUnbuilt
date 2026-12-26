@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Revengesuzuki
 #include "classify.hpp"
+#include "condition.hpp"
 #include "preprocess.hpp"
 
 #include <algorithm>
@@ -44,25 +45,25 @@ bool platform_name(const std::string& m)
     if (starts(m, "__") || (m.size() > 1 && m[0] == '_' && std::isupper(static_cast<unsigned char>(m[1]))))
         return true;
     static const std::set<std::string> names = {
-        "aix", "amiga", "amigaos", "android", "applec", "atarist", "beos", "bsd", "cygwin", "darwin", "djgpp", "dos", "emscripten",
+        "aix", "amiga", "amigaos", "android", "applec", "atarist", "beos", "bsd", "bsdi", "c_plusplus", "cplusplus", "cygwin", "darwin", "djgpp", "dos", "emscripten",
         "freebsd", "haiku", "hpux", "i386", "linux", "lint", "macintosh", "macos", "macosx", "mingw", "mingw32", "mips", "msdos",
         "msvc", "netbsd", "next", "openbsd", "os2", "os400", "osx", "qnx", "rc_invoked", "riscos", "sgi", "solaris", "sparc", "sun",
-        "sunos", "sunos4", "sunos5", "svr4", "swig", "symbian", "ultrix", "under_ce", "unix", "vax", "vms", "vxworks", "watcom", "win16", "win32", "win64", "wince",
+        "sunos", "sunos4", "sunos5", "svr4", "swig", "symbian", "ultrix", "under_ce", "unicode", "unix", "vax", "vms", "vxworks", "watcom", "win16", "win32", "win64", "wince",
         "windows", "winrt"};
     std::string l = lower(m);
-    if (names.count(l) || starts(m, "TARGET_OS_") || starts(m, "TARGET_CPU_") || starts(m, "WINAPI_"))
+    if (names.count(l) || l == "_cplusplus_" || starts(m, "TARGET_OS_") || starts(m, "TARGET_CPU_") || starts(m, "WINAPI_"))
         return true;
     // AIX_CC, PROJECT_UNIX_OPENBSD, SENDFILE_IS_MACOSX: the platform is the first or last word
     static const std::set<std::string> words = {
-        "aarch64", "arm", "arm64", "armv7", "armv8", "loongarch", "mips", "neon", "power8", "power9", "powerpc", "ppc", "ppc32", "ppc64",
-        "riscv", "s390", "s390x", "sparc", "sparc64", "altivec", "lasx", "lsx", "rvv", "sve", "sve2", "vsx", "esp32", "espidf", "stm32",
-        "aix", "android", "bsd", "cygwin", "darwin", "emscripten", "freebsd", "haiku", "hpux", "linux", "macos", "macosx",
+        "aarch64", "arm", "arm64", "armv7", "armv8", "loongarch", "loongarch64", "mips", "mips64", "neon", "power8", "power9", "powerpc", "ppc", "ppc32", "ppc64",
+        "riscv", "riscv32", "riscv64", "s390", "s390x", "sparc", "sparc64", "altivec", "lasx", "lsx", "rvv", "sve", "sve2", "vsx", "esp32", "esp8266", "espidf", "stm32",
+        "aix", "android", "bsd", "cygwin", "darwin", "emscripten", "freebsd", "haiku", "hpux", "icc", "linux", "macos", "macosx",
         "freertos", "mingw", "msvc", "netbsd", "nuttx", "openbsd", "osx", "qnx", "solaris", "threadx", "vxworks", "wasm", "watcom", "win32", "win64", "winapi", "wince", "windows", "zephyr"};
     if (words.count(l.substr(0, l.find('_'))) || words.count(l.substr(l.rfind('_') + 1)))
         return true;
     // FOO_DLL_IMPORT, BUILD_DLL, USE_WIN32_IDN
     static const std::set<std::string> anywhere = {"dll", "win32", "win64", "wince", "winapi", "msvc", "mingw", "freertos", "nuttx", "vxworks", "watcom", "zephyr",
-                                                   "aarch64", "loongarch", "powerpc", "ppc32", "ppc64", "riscv", "s390x",
+                                                   "aarch64", "arm", "arm64", "neon", "loongarch", "powerpc", "ppc32", "ppc64", "riscv", "riscv32", "riscv64", "s390x",
                                                    "altivec", "lasx", "lsx", "rvv", "sve", "sve2", "vsx"};
     for (size_t b = 0; b != l.npos && b < l.size();) {
         size_t e = l.find('_', b);
@@ -77,7 +78,7 @@ bool platform_name(const std::string& m)
 // #ifdef notdef is an old way to write #if 0
 bool means_never(const std::string& m)
 {
-    static const std::set<std::string> names = {"notdef", "notyet", "notused", "not_used", "notneeded", "not_needed", "never", "deadcode", "dead_code", "comment", "comment_only"};
+    static const std::set<std::string> names = {"notdef", "notyet", "notused", "not_used", "unused", "notneeded", "not_needed", "never", "deadcode", "dead_code", "comment", "comment_only"};
     const std::string l = lower(m);
     return names.count(l) || l.ends_with("_comment");
 }
@@ -85,6 +86,8 @@ bool means_never(const std::string& m)
 // GL_VERSION_3_2, VK_VERSION_1_0: how some libraries say what they offer
 bool version_name(const std::string& m)
 {
+    if (m.ends_with("_VERSION") && m.find('_') + 8 == m.size()) // QT_VERSION
+        return true;
     const size_t v = m.find("_VERSION_");
     if (v == m.npos || v == 0)
         return false;
@@ -484,6 +487,10 @@ Kind Project::macro_kind(const std::string& m, const std::map<std::string, int>&
         return Kind::Option;
     if (probe_name(m) || configured_.count(m))
         return Kind::Probe;
+    // MY_IS_32BITS: 1 for some processors, or else 0
+    if (auto by = made_by_.find(m); contains(m, "_IS_") && fixed_.count(m) && by != made_by_.end() && !by->second.empty()
+        && std::all_of(by->second.begin(), by->second.end(), [&](auto& w) { return w == m || platform_name(w); }))
+        return Kind::Derived;
     // a guarded default means "override me", even if one config header does
     if (defaults_.count(m))
         return Kind::Option;
@@ -536,6 +543,92 @@ static bool supplies(const Scan& s, const Branch& b)
     return tested.size() == 1 && defined.size() > 1 && tested[0] == defined[0];
 }
 
+// A file that holds nothing but #undef X, #ifdef X and code that is there to be
+// read. Nobody switches X on.
+static bool only_to_read(const Scan& s, const Branch& b)
+{
+    if (b.kind != "ifdef" || b.parent >= 0)
+        return false;
+    bool undefined = false;
+    for (int n = 1; size_t(n) <= s.lines.size(); ++n) {
+        const std::string& l = s.lines[size_t(n) - 1];
+        if (n == b.line)
+            n = b.end + 1; // to the #endif
+        else if (std::string_view rest; directive(l, &rest) == "undef" && n < b.line && identifiers(rest) == identifiers(b.cond))
+            undefined = true;
+        else if (l.find_first_not_of(" \t\r") != l.npos)
+            return false;
+    }
+    return undefined;
+}
+
+// #if defined(_WIN32) || defined(USE_X): one side is out of reach, the other is
+// an option. #if defined(__linux__) && defined(USE_X): the platform is there,
+// only the option is missing. A way counts if it asks for options and for
+// nothing else that is not so already in some job.
+Project::Verdict Project::another_way(const Branch& b, const std::vector<const Branch*>& tests, Verdict otherwise, const std::map<std::string, int>& origins,
+                                      const std::set<std::string>& on, const std::set<std::string>& off) const
+{
+    Ways ways = {{}};
+    for (const Branch* t : tests)
+        ways = both(ways, solve(*t, b.kind != "else"));
+    if (ways.size() >= most_ways)
+        return otherwise;
+    // !defined(X) && GCC_AT_LEAST(6, 1): the solver knows nothing about the second part
+    if (std::none_of(ways.begin(), ways.end(), [](auto& way) { return way.empty(); }))
+        for (const Branch* t : tests)
+            for (auto& w : identifiers(t->cond))
+                if (std::none_of(ways.begin(), ways.end(), [&](auto& way) { return std::any_of(way.begin(), way.end(), [&](const Need& n) { return n.name == w; }); }))
+                    return otherwise;
+    // Records do not hold values, so MY_ON_LINUX can be a macro with a 0 in it.
+    auto is_so = [&](const Need& n) {
+        const auto o = origins.find(n.name);
+        switch (n.op) {
+        case Need::Defined: return o != origins.end();
+        case Need::Undefined: return o == origins.end();
+        case Need::True: return o != origins.end() && ((o->second & ~FromProject) || on.count(n.name));
+        case Need::False: return o == origins.end() || off.count(n.name) != 0;
+        default: return false;
+        }
+    };
+    std::set<std::string> missing[2]; // to switch on, to switch off
+    bool built = false;
+    for (auto& way : ways) {
+        std::set<std::string> want[2], positive;
+        bool possible = true, pure = true, mine = false;
+        for (const Need& n : way) {
+            const bool less = n.op == Need::Undefined || n.op == Need::False;
+            if (macro_kind(n.name, origins, n.op >= Need::Eq) != Kind::Option) {
+                possible &= is_so(n);
+                pure = false;
+                continue;
+            }
+            mine = true;
+            if (!less) {
+                positive.insert(n.name);
+                if (!on.count(n.name))
+                    want[0].insert(n.name);
+            } else if (origins.count(n.name) && !off.count(n.name)) {
+                want[1].insert(n.name);
+                possible &= !declared(n.name).empty() && !b.defines_only;
+            }
+        }
+        if (!possible || !mine || (!pure && !want[1].empty())) // HAS_X off is no choice where a check found X
+            continue;
+        if (want[0].empty() && want[1].empty()) {
+            built |= positive.size() < 2;
+            want[0] = positive; // each of them is built, but not together
+        }
+        for (int k : {0, 1})
+            if (want[1 - k].empty())
+                missing[k].insert(want[k].begin(), want[k].end());
+    }
+    Verdict v{built ? Kind::BuiltElsewhere : Kind::Option, {}, missing[0].empty()};
+    for (auto& n : missing[v.off])
+        v.option += (v.option.empty() ? "" : " + ") + n;
+    return built || !v.option.empty() ? v : otherwise;
+}
+
 Project::Verdict Project::judge(const Scan& s, size_t index, const std::map<std::string, int>& origins,
                                 const std::set<std::string>& on, const std::set<std::string>& off) const
 {
@@ -551,6 +644,8 @@ Project::Verdict Project::judge(const Scan& s, size_t index, const std::map<std:
         return {Kind::Derived, {}, false};
     if (supplies(s, b))
         return {Kind::Fallback, {}, false};
+    if (only_to_read(s, b))
+        return {Kind::Constant, {}, false};
 
     std::vector<const Branch*> tests; // the conditions that decide this arm
     if (b.kind == "else") {
@@ -583,7 +678,7 @@ Project::Verdict Project::judge(const Scan& s, size_t index, const std::map<std:
     }
     v.kind = order[worst];
     if (v.kind != Kind::Option)
-        return v;
+        return v.kind == Kind::Constant || v.kind == Kind::Docs ? v : another_way(b, tests, v, origins, on, off);
     if (v.off && b.defines_only) {
         v.kind = Kind::Fallback;
         return v;

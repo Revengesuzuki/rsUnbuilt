@@ -10,6 +10,7 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <sstream>
 #include <thread>
 
 namespace fs = std::filesystem;
@@ -34,6 +35,7 @@ public:
     std::map<std::string, Preprocessed::Definition> definitions;
     int markers = 0;
     size_t lines = 0;
+    bool target_pragma = false; // a project file has #pragma GCC target or optimize
 
     void feed(std::string_view s)
     {
@@ -170,6 +172,9 @@ private:
             if (l[i] == '#' && !comment_) {
                 std::string_view rest;
                 std::string_view d = directive(l, &rest);
+                if (d == "pragma" && now_.lines)
+                    if (const auto ids = identifiers(rest); ids.size() > 1 && ids[0] == "GCC" && (ids[1] == "target" || ids[1] == "optimize"))
+                        target_pragma = true;
                 if (d == "undef" && detailed_)
                     definitions[std::string(rest.substr(0, rest.find_first_of(" \t/")))] = {{}, now_.file, int(n_), true};
                 if (d == "define") {
@@ -216,11 +221,68 @@ void add_command_line(const std::vector<std::string>& args, OutputReader& r, boo
     }
 }
 
-// GCC does not expand __COUNTER__ in an #if while it keeps the macros as they
-// are. Such a file is read twice. The full preprocessor is always right about
-// what it prints, but a branch with nothing in it but EMPTY_MACRO(x) leaves no
-// trace. The second run has a wrong __COUNTER__ and shows those. It is believed
-// where the first one is silent: no other arm of the chain was printed, and no
+// Clang leaves its own macros out with -fdirectives-only. They are the same for
+// every file with the same switches, so few extra runs are needed.
+void add_builtin(const Command& c, OutputReader& r, bool definitions)
+{
+    if (std::any_of(r.macros.begin(), r.macros.end(), [](auto& m) { return m.second & FromCompiler; }))
+        return;
+    std::vector<std::string> args;
+    bool language = false;
+    for (size_t i = 0; i < c.args.size(); ++i) {
+        const std::string& a = c.args[i];
+        if (a == "-D" || a == "-include" || a == "-include-pch" || a == "-I" || a == "-isystem" || a == "-iquote" || a == "-MF")
+            ++i;
+        else if (a.rfind("-D", 0) != 0 && a.rfind("-I", 0) != 0 && real_path(c, a) != real_path(c, c.file))
+            args.push_back(a);
+        language |= a.rfind("-x", 0) == 0;
+    }
+    const std::string ext = fs::path(c.file).extension().string();
+    if (!language)
+        for (const char* a : {"-x", ext == ".c" ? "c" : ext == ".m" ? "objective-c" : ext == ".mm" ? "objective-c++" : ext == ".S" ? "assembler-with-cpp" : "c++"})
+            args.push_back(a);
+    for (const char* a : {"-E", "-dM", "-w", "/dev/null"})
+        args.push_back(a);
+    std::string key = c.dir;
+    for (auto& a : args)
+        key += '\n' + a;
+
+    using Macros = std::map<std::string, std::string>;
+    static std::mutex lock;
+    static std::map<std::string, Macros> all;
+    Macros found;
+    bool known = false;
+    {
+        std::lock_guard l(lock);
+        if (auto x = all.find(key); x != all.end())
+            found = x->second, known = true;
+    }
+    if (!known) {
+        std::string text;
+        run_process(args, c.dir, [&](std::string_view s) { text += s; });
+        std::istringstream in(text);
+        for (std::string l; std::getline(in, l);)
+            if (std::string_view rest; directive(l, &rest) == "define") {
+                const size_t n = std::min(rest.find_first_of(" ("), rest.size());
+                found.emplace(rest.substr(0, n), rest.substr(std::min(rest.find(' '), rest.size() - 1) + 1));
+            }
+        std::lock_guard l(lock);
+        all[key] = found;
+    }
+    for (auto& [name, body] : found) {
+        r.macros[name] |= FromCompiler;
+        if (definitions)
+            r.definitions.try_emplace(name, Preprocessed::Definition{body, {}, 0, false});
+    }
+}
+
+// -fdirectives-only is not for every file. GCC does not expand __COUNTER__ in an
+// #if then, takes the quotes in a comment with *\/ in it for the start of a
+// string, and does not set the macros that #pragma GCC target brings. Such a
+// file is read twice. The full preprocessor is always right about what it
+// prints, but a branch with nothing in it but EMPTY_MACRO(x) leaves no trace.
+// The second run has a wrong __COUNTER__ and shows those. It is believed where
+// the first one is silent: no other arm of the chain was printed, and no
 // condition of the chain asks for the counter.
 void add_silent(Lines& printed, const Lines& other, const Scan& s)
 {
@@ -249,15 +311,6 @@ void add_silent(Lines& printed, const Lines& other, const Scan& s)
             if (in(other, l))
                 mark(printed, size_t(l));
     }
-}
-
-// "__COUNTER__ expanded inside directive with -fdirectives-only", newer versions with quotes
-bool about_counter(const std::string& errors)
-{
-    for (size_t at = errors.find("__COUNTER__"); at != errors.npos; at = errors.find("__COUNTER__", at + 1))
-        if (errors.substr(at, errors.find('\n', at) - at).find("directives-only") != errors.npos)
-            return true;
-    return false;
 }
 
 const Scan& scan_of(const std::string& file)
@@ -301,32 +354,38 @@ Preprocessed preprocess(const Command& c, const std::string& root, const std::st
     args.insert(args.end(), extra.begin(), extra.end());
     for (const char* a : {"-E", "-fdirectives-only", "-dD", "-dI", "-w"})
         args.push_back(a);
+    // assembly for GCC's old preprocessor, which does not know the other mode
+    if (std::any_of(args.begin(), args.end(), [](auto& a) { return a.rfind("-traditional", 0) == 0; }))
+        std::erase(args, "-fdirectives-only");
     OutputReader reader(c, root, build, definitions);
     ProcessResult p = run_process(args, c.dir, [&](std::string_view s) { reader.feed(s); });
     reader.finish();
-    if (p.status != 0 && about_counter(p.errors)) {
+    if ((p.status != 0 || reader.target_pragma) && std::find(args.begin(), args.end(), "-fdirectives-only") != args.end()) {
         std::vector<std::string> full = args;
         std::erase(full, "-fdirectives-only");
         OutputReader printed(c, root, build, definitions);
-        p = run_process(full, c.dir, [&](std::string_view s) { printed.feed(s); });
+        ProcessResult q = run_process(full, c.dir, [&](std::string_view s) { printed.feed(s); });
         printed.finish();
-        if (p.status == 0) {
+        if (q.status == 0) {
             args.push_back("-D__COUNTER__=0");
             OutputReader other(c, root, build, false);
-            p = run_process(args, c.dir, [&](std::string_view s) { other.feed(s); });
+            const bool whole = run_process(args, c.dir, [&](std::string_view s) { other.feed(s); }).status == 0;
             other.finish();
             args.pop_back();
-            for (auto& [f, l] : printed.files)
-                if (auto x = other.files.find(f); x != other.files.end())
+            for (auto& [f, l] : printed.files) // after an error the rest of a file can be taken for text
+                if (auto x = other.files.find(f); whole && x != other.files.end())
                     add_silent(l, x->second, scan_of(root + "/" + f));
+            reader = std::move(printed);
+            p = std::move(q);
         }
-        reader = std::move(printed);
     }
     if (p.status != 0)
         r.problem = first_error(p.errors);
     else if (reader.markers == 0)
         r.problem = "the compiler printed no line markers";
     add_command_line(args, reader, definitions);
+    if (r.problem.empty())
+        add_builtin(c, reader, definitions);
     r.lines = reader.lines;
     r.files = std::move(reader.files);
     r.macros = std::move(reader.macros);
