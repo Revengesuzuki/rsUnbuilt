@@ -25,7 +25,7 @@ not entered, platform or compiler: 1
 1 option never built
 ```
 
-This is version 0.7.0. Expect rough edges.
+This is version 0.8.0. Expect rough edges.
 
 ## Three commands
 
@@ -79,7 +79,8 @@ DOES NOT COMPILE, errors inside code that no job builds: 1
 ```
 
 It works the switches out of the condition. For `#if A && !B` it uses `-DA -UB`,
-for `#if LEVEL == 3` it uses `-DLEVEL=3`, and it checks that the compiler really
+for `#if LEVEL == 3` it uses `-DLEVEL=3`, for `#if SIZE * 10 > 10000` it looks for a
+number that fits, and it checks that the compiler really
 got into the branch. Where it cannot get in, the option is listed as
 `NOT TRIED`.
 
@@ -108,18 +109,19 @@ If the code does not compile, `try` looks for the reason before it blames you:
 The exit code is 1 for the first two and 2 when the project did not compile
 before anything was changed.
 
-How often is it wrong? We ran it on 44 C and C++ projects that we had not looked
-at while writing the rules, and read every alarm. The first 25 projects, with 579
-never-built options, gave 23 alarms: 15 real ones, 7 wrong ones and one that we
-could not decide. We changed the rules after that, and the 7 are gone.
+How often is it wrong? We ran it on 45 C and C++ projects that we had not looked at
+while writing the rules, and read every alarm. The first 24 projects, with 822
+never-built options, gave 24 alarms, 17 real ones and 7 wrong ones. Most of the 7 came
+from code for DOS or a game console. We changed the rules after that, and the 7 are gone.
 
-The other 19 projects had 433 options and gave 68 alarms, 51 of them wrong. 50 of
-those come from one project, which keeps its documentation in headers behind
-`#undef X` and `#ifdef X`. The last one was code for a GUI toolkit. `report` does
-not count either of them as an option any more. 10 alarms are in a library that
-we knew from an earlier run, and the other 7 are real: the code uses something
-that the project has renamed, removed or never included. Your project may well
-hold a pattern that we have not met yet.
+The other 21 projects had 483 options and gave 16 alarms: 12 real ones, 2 wrong ones
+and 2 that we could not decide. The real ones use something that the project has
+renamed, removed or never included. Both wrong ones are recognised now. Your project
+may well hold a pattern that we have not met yet.
+
+GCC and Clang mostly agree. We tried 44 of these projects with both. 1,274 options
+ended under the same heading and 19 under another one, mostly because Clang refuses
+code that GCC 13 lets through.
 
 `action.yml` wraps all three commands and moves the records between jobs. On
 64-bit Intel Linux it downloads the program from the release and checks its
@@ -160,7 +162,9 @@ and never set. These are not options, and the report only counts them:
 
 An option counts when it is all that is missing. `USE_POLL` is reported for
 `#if defined(__APPLE__) || defined(USE_POLL)`, and also for
-`#if defined(__linux__) && defined(USE_POLL)` if a job runs on Linux.
+`#if defined(__linux__) && defined(USE_POLL)` if a job runs on Linux. For
+`#if AT_LEAST(9) && defined(USE_POLL)` it takes another branch with `AT_LEAST(9)`
+that some job entered.
 
 `--all` also lists every branch that is no option, with its place, so you can
 check the sorting. It is a set of rules and it makes mistakes. In 20 C and C++ projects version

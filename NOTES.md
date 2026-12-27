@@ -91,10 +91,36 @@ again.
   to be read, behind `#undef X` and `#ifdef X` (`only_to_read` in `classify.cpp`).
   One more was wrong, a macro with the version of a library. 10 were known from a
   library that is copied into one of the projects. Both wrong patterns are
-  recognised now. No new group was tried after that.
-- `NOT TRIED` holds 28 options in 259 projects.
-- 37 options that are known to be broken, in 32 projects, are kept as a check.
-  All 37 are still found.
+  recognised now.
+- The first run of the rules from 0.7.0 on 24 more projects with 822 options gave 24
+  alarms, 7 of them wrong: three in code for DOS, one for a game console, one function
+  that the option asks the user to write (`user_supplied` in `try.cpp`), and two where
+  a second option was missed. `try` did not see a function whose name starts the line
+  below its type, and it did not believe a missing member when the option that guards
+  the member asks for an absent header. None of the 7 is left.
+- The first run of the changed rules on 21 others with 483 options gave 16, 2 of them
+  wrong and 2 doubtful. The wrong ones were a vector type in a file that is not built
+  for that processor, and functions named `and` and `or`, which need
+  `-fno-operator-names`. Both are recognised now. No new group was tried after that.
+- 44 of these projects were also configured, recorded and tried with Clang 18. 1,274
+  options ended under the same heading as with GCC 13 and 19 under another one, and
+  8 are options for one of the two compilers. It was 31 before `blame` in `try.cpp`
+  read the notes that say where a macro is defined. About half of the 19 are code
+  that GCC 13 only warns about, such as an `int` where a string belongs.
+  Two of Clang's messages about names in a namespace were not understood before.
+- An `#if` that mixes a function-like macro with an option used to count as a
+  platform. In 300 projects that hid 20 options of the largest one and one of
+  another. The parts that the solver cannot work out stay in the answer now
+  (`solve_unclear`), and a part counts as true when an entered branch says so.
+- 0.8.0 on the records of 300 projects with about 7,900 options: 253 alarms. The
+  program from 0.7.0 gives the same answer for every one of them that it knows, so
+  none of them is new. How many wrong ones went away was not counted. `NOT TRIED` holds 27 options. The four that
+  0.8.0 opened there and three more in the new projects needed a number that fits an
+  expression (`guess` in `condition.cpp`), another command that brings a macro
+  (`another`), or an option around the branch that goes away with the first one
+  (`insist_`). Most of the 27 are dead code or for another platform.
+- 46 options that are known to be broken are kept as a check. 45 are still found,
+  the last one was repaired by its project.
 - Time on two cores, 0.2.0 and then 0.3.0: 9 min 36 s and 3 min 17 s for a
   project with 519 options, 11 min 38 s and 8 min 45 s for the largest one.
 - The largest one again, 0.4.0, on another machine and with a log of every
@@ -114,8 +140,8 @@ again.
   in a branch looks dead without `-dI`.
 - Bear records Clang's inner `-cc1` call. It is run as it is, minus the output
   options.
-- GCC places an error from a macro at its definition, Clang at its use. `try`
-  can therefore put the same option under different headings.
+- GCC places an error from a macro at its definition, Clang at its use. Up to
+  0.7.0 `try` could therefore put the same option under different headings.
 
 - An `#error` is printed by GCC with the word in front and by Clang without it.
 - GCC 13 only warns about calls of undeclared functions in C, GCC 14 and Clang
@@ -179,13 +205,16 @@ again.
 
 ## Next
 
-1. An `#if` that mixes a function-like macro with an option, such as
-   `AT_LEAST(9) && defined(X)`, is still counted as a platform.
-2. libtool commands from `compiledb` are not understood. Bear records the
+1. libtool commands from `compiledb` are not understood. Bear records the
    compiler behind them, so nothing is lost there.
-3. A record does not hold the values of macros. `another_way` guesses from other
-   branches whether `MY_ON_LINUX` is 1.
-4. From 21 January only checks and bug fixes. Last release 23 January 2027.
+2. A record does not hold the values of macros. `another_way` guesses from other
+   branches whether `MY_ON_LINUX` is 1, and so does `learn_states` for
+   `AT_LEAST(9)`. What no branch asks for alone stays unknown.
+3. `#if !IS_ON()`, where the source defines `IS_ON()` as 0 or 1 in two arms: `try`
+   does not look for the way to the other definition.
+4. Three options in one project are `NOT TRIED` because a header in the build
+   folder sets them. Only the project itself is copied.
+5. From 21 January only checks and bug fixes. Last release 23 January 2027.
 
 ## Making a release
 

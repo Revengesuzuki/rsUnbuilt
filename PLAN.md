@@ -61,7 +61,10 @@ If another tool ships compiler-backed recording and merging before 10 January,
 - An option next to a platform is a finding when the option alone opens the
   branch, on a platform that some job has. The other parts of the condition have
   to be true already as far as the records tell. "Off" is only reported when
-  nothing but options is involved.
+  nothing but options is involved. A part that nobody can work out, such as
+  `AT_LEAST(9)`, is true when another entered branch says so.
+- `try` never gives another number to a macro that says which compiler or system
+  is at work. That would only pretend.
 - Switches of a build system that only make the compiler write something, or read
   something that a build leaves behind, are dropped. A precompiled header is
   replaced by the header.
