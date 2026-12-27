@@ -253,7 +253,8 @@ static void test_rule()
             "#ifdef GL_VERSION_3_2\nint b9;\n#endif\n" // 66
             "#ifdef __mips__\n#define CPU_IS_BIG 1\n#endif\n#ifndef CPU_IS_BIG\n#define CPU_IS_BIG 0\n#endif\n"
             "#if CPU_IS_BIG\nint c1;\n#endif\n" // 75
-            "#ifdef TOOLKIT_VERSION\nint c2;\n#endif\n"); // 78
+            "#ifdef TOOLKIT_VERSION\nint c2;\n#endif\n" // 78
+            "#ifdef ENABLE_CARD_DOS\nint c3;\n#endif\n#ifdef ENABLE_VFS_3DS\nint c4;\n#endif\n#ifdef NRF52_SERIES\nint c5;\n#endif\n"); // 81, 84, 87
     b.write("table.inc", "#ifdef GET_NAMES\nint c;\n#endif\n#undef GET_NAMES\n");
     Project p;
     p.load(b.dir.string());
@@ -284,6 +285,9 @@ static void test_rule()
     CHECK(at(66).kind == Kind::External);
     CHECK(at(75).kind == Kind::Derived);
     CHECK(at(78).kind == Kind::External);
+    CHECK(at(81).kind == Kind::Platform);
+    CHECK(at(84).kind == Kind::Platform);
+    CHECK(at(87).kind == Kind::Platform);
     b.write("abstract.h", "// how it looks\n#undef LIB_ABSTRACT_\n#ifdef LIB_ABSTRACT_\nclass list;\n#ifdef INNER\nint i;\n#endif\n\n#endif // LIB_ABSTRACT_\n\n");
     b.write("switch.c", "#undef NOISY\n#ifdef NOISY\nint n;\n#endif\nint code;\n");
     Project q;
@@ -465,6 +469,29 @@ static void test_either()
     CHECK(o.has("QUIET  (-DQUIET, entered 1 of 1)") && o.has("WITH_THREADS off  (-UWITH_THREADS") && o.has("WITH_PIPES  (-DWITH_PIPES"));
 }
 
+// Nobody works out AT_LEAST(9). Other branches say whether it is so.
+static void test_unclear()
+{
+    Sandbox b;
+    b.write("a.cpp", "#if AT_LEAST(2)\nint two;\n#endif\n#if AT_LEAST(9)\nint nine;\n#else\nint less;\n#endif\n"
+                     "#if AT_LEAST( 2 ) && defined(KNOWN)\nint k;\n#endif\n"
+                     "#if AT_LEAST(9) && defined(TOO_NEW)\nint tn;\n#endif\n"
+                     "#if !AT_LEAST(9) && defined(STILL_OLD)\nint so;\n#endif\n"
+                     "#if AT_LEAST(1) && defined(NOT_SURE)\nint ns;\n#endif\n"
+                     "#if defined(EITHER_WAY) && (!defined(__sun) || AT_LEAST(1))\nint ew;\n#endif\n"
+                     "#if defined(ZERO_IN_IT) || (0 && defined(__sun))\nint z;\n#endif\n"
+                     "#if defined(AT_LEAST) && AT_LEAST(9) && defined(ASKED_IN_VAIN)\nint av;\n#endif\n"
+                     "#if defined(AT_LEAST) && AT_LEAST(0) && defined(ASKED_FIRST)\nint af;\n#endif\n"
+                     "#define IS_ON(x) x\n#ifndef MY_TRACE\n#define MY_TRACE 0\n#endif\n#if IS_ON(MY_TRACE)\nint mt;\n#endif\n#if IS_ON(NOBODY_SAID)\nint nb;\n#endif\n");
+    b.database("one", {"a.cpp"}, "'-DAT_LEAST(x)=(x<3)'");
+    CHECK(b.run({"record", "-p", "one", "--job", "one"}).code == 0);
+    auto o = b.run({"report", "one.rsu.json"});
+    for (const char* x : {"KNOWN", "STILL_OLD", "EITHER_WAY", "ZERO_IN_IT", "ASKED_FIRST", "MY_TRACE"})
+        CHECK(o.has(std::string(x) + "  1 branch"));
+    CHECK(o.code == 1 && o.has("6 options never built"));
+    CHECK(b.run({"try", "one.rsu.json", "-p", "one"}).code == 0);
+}
+
 static void test_baseline()
 {
     Sandbox b;
@@ -518,6 +545,35 @@ static void test_conditions()
     CHECK(solve("A || B || C", true).size() == 3);
     CHECK(solve("", true).size() == 1);
     CHECK(solve("((((", true).size() == 1);
+    auto moved = [](const char* cond, std::map<std::string, long> values) {
+        std::string out;
+        for (auto& way : solve(cond, true, [&](const std::string& n) { return values.count(n) ? MacroState{true, values.at(n)} : MacroState{}; }))
+            for (auto& n : way)
+                out += n.name + "=" + std::to_string(n.value) + ";";
+        return out;
+    };
+    CHECK(moved("(ALIGN & (ALIGN - 1)) != 0", {{"ALIGN", 8}}) == "ALIGN=3;");
+    CHECK(moved("SIZE*10>10000", {{"SIZE", 70}}) == "SIZE=1001;");
+    CHECK(moved("FLAGS & WIDE", {{"FLAGS", 1}, {"WIDE", 4}}) == "FLAGS=4;WIDE=1;");
+    CHECK(moved("BITS % 8", {}) == "BITS=1;");
+    CHECK(moved("BITS % 8 == 0", {{"BITS", 16}}) == "BITS=16;"); // it is so already
+    CHECK(moved("SIZE / 0 > F(1)", {{"SIZE", 1}}).empty());
+    auto unclear = [](const char* cond, bool want) {
+        std::string out;
+        Branch b;
+        b.kind = "if";
+        b.cond = cond;
+        for (auto& way : solve_unclear(b, want)) {
+            out += out.empty() ? "" : " | ";
+            for (auto& n : way)
+                out += (n.op == Need::Unclear ? n.value ? "" : "!" : "$") + n.name + ";";
+        }
+        return out;
+    };
+    CHECK(unclear("A&&F( 1,2 )", true) == "$A;F ( 1 , 2 );");
+    CHECK(unclear("A && !(B + C > 2)", true) == "$A;!B + C > 2;");
+    CHECK(unclear("A == B || 1", true) == "A == B; | ");
+    CHECK(unclear("F(1) && !F(1)", true).empty());
     CHECK(macro_state({{"A", "B"}, {"B", "(4u)"}}, "A").number == 4);
     CHECK(!macro_state({{"A", "\"x\""}}, "A").number);
     CHECK(!macro_state({}, "A").defined);
@@ -526,12 +582,55 @@ static void test_conditions()
     CHECK(m.owner == "S" && m.names == std::vector<std::string>{"m"});
     m = missing_names("no member named 'm' in 'struct S'");
     CHECK(m.owner == "S" && m.names == std::vector<std::string>{"m"});
+    m = missing_names("no member named '_isnan' in namespace 'std'");
+    CHECK(m.owner.empty() && m.names == std::vector<std::string>{"_isnan"});
+    m = missing_names("no type named 'Lib' in namespace 'our::inner'");
+    CHECK(m.owner.empty() && m.names == std::vector<std::string>{"Lib"});
     m = missing_names("use of undeclared identifier 'x'");
     CHECK(m.owner.empty() && m.names == std::vector<std::string>{"x"});
     CHECK(missing_names("expected ';' before 'x'").names.empty());
     CHECK(missing_names("'::down_cast' has not been declared; did you mean 'DownCast_'?").names == std::vector<std::string>{"down_cast"});
     CHECK(missing_names("no type named 'string' in the global namespace").names == std::vector<std::string>{"string"});
     CHECK(missing_names("'RE' has not been declared in '::'").names == std::vector<std::string>{"RE"});
+}
+
+static void test_arithmetic()
+{
+    Sandbox b;
+    b.write("a.cpp", "#define ALIGN 8\n#if (ALIGN & (ALIGN - 1)) != 0\nint odd = \"x\";\n#endif\n"
+                     "#ifndef SIZE\n#define SIZE 70\n#endif\n#if defined(LARGEST)\nint largest;\n#elif SIZE*10>10000\nint large = \"x\";\n#endif\n"
+                     "#ifndef DIGITS\n#define DIGITS 7\n#endif\n#if DIGITS & 8\nint digits;\n#endif\n"
+                     "#define BUILT_BY_CUDA 4\n#define BUILT_BY_GCC 2\n#ifdef HIDE_COMPILER\n#define BUILT_BY 0\n#elif defined(__CUDACC__)\n#define BUILT_BY BUILT_BY_CUDA\n#else\n#define BUILT_BY BUILT_BY_GCC\n#endif\n"
+                     "#if BUILT_BY & BUILT_BY_CUDA\n#ifdef ON_THE_CARD\nint v;\n#endif\n#endif\n");
+    b.database("one", {"a.cpp"}, "");
+    CHECK(b.run({"record", "-p", "one", "--job", "one"}).code == 0);
+    auto o = b.run({"try", "one.rsu.json", "-p", "one"});
+    CHECK(o.code == 1 && o.has("SIZE  (-DSIZE=1001, entered 1 of 1)") && o.has("a.cpp:11: ") && o.has("DIGITS  (-DDIGITS=8, entered 1 of 1)"));
+    CHECK(o.has("1 option does not compile") && o.has("leads into the branch: 1\n  ON_THE_CARD"));
+}
+
+// The header is open to the one file whose command defines a macro.
+static void test_right_command()
+{
+    Sandbox u;
+    u.write("a.cpp", "#ifndef WITH_DOUBLE\n#ifndef NO_DOUBLE\n#define NO_DOUBLE\n#endif\n#endif\n"
+                     "#ifdef NO_DOUBLE\nint none;\n#ifdef WITH_DOUBLE\nint both;\n#endif\n#endif\n"); // the default goes away with the option
+    u.database("one", {"a.cpp"}, "");
+    CHECK(u.run({"record", "-p", "one", "--job", "one"}).code == 0);
+    CHECK(u.run({"try", "one.rsu.json", "-p", "one"}).has("  WITH_DOUBLE  (-DNO_DOUBLE -DWITH_DOUBLE, entered 1 of 1)"));
+
+    Sandbox b;
+    b.write("CMakeLists.txt", "option(FORTRAN_WAY x)\noption(BLAS_WAY x)\n");
+    b.write("one.h", "#if FORTRAN_WAY && defined(__one_float__)\ndouble one = 1;\n#endif\n#ifdef USE_BLAS\nextern int blas;\n#if BLAS_WAY && defined(__one_float__)\ndouble two = 1;\n#endif\n#endif\n");
+    std::string all;
+    for (const char* f : {"a", "b", "c", "d", "e"}) {
+        b.write(f + std::string(".cpp"), "#include \"one.h\"\nint " + std::string(f) + ";\n");
+        all += (all.empty() ? "[" : ",") + std::string("{\"directory\": \"..\", \"file\": \"") + f + ".cpp\", \"command\": \"" CXX " -c " + (*f == 'd' ? "-D__one_float__ " : *f == 'c' ? "-DUSE_BLAS " : "") + f + ".cpp\"}";
+    }
+    b.write("one/compile_commands.json", all + "]");
+    CHECK(b.run({"record", "-p", "one", "--job", "one"}).code == 0);
+    auto o = b.run({"try", "one.rsu.json", "-p", "one"});
+    CHECK(o.code == 0 && o.has("compiles: 2") && o.has("FORTRAN_WAY  (-DFORTRAN_WAY, entered 1 of 1)") && o.has("BLAS_WAY  (-DBLAS_WAY -DUSE_BLAS, entered 1 of 1)"));
 }
 
 static void test_try_harder()
@@ -645,13 +744,25 @@ static void test_not_ours()
 static void test_not_the_option()
 {
     Sandbox b;
-    b.write("CMakeLists.txt", "option(FRAMEWORK x)\noption(USE_PLUS x)\noption(BUILD_TEXT x)\nset(CELL_BITS 32 CACHE STRING x)\n");
     b.write("check.c", "#ifndef FRAMEWORK\nint main(void) { return alone(); }\n#endif\n");
+    b.write("gnu.cpp", "int gnu;\n"
+                       "#ifdef SHOW_ALL\nint all = show_all (1);\n#endif\n"
+                       "#ifdef MY_USER_MALLOC\nvoid* mine = my_user_malloc(1);\n#endif\n"
+                       "#ifdef MY_USER_CALLOC\nvoid* cleared = my_calloc_of_mine(1);\n#endif\n");
+    b.write("wide.cpp", "#ifdef FAST_WIDE\nint wide(__m256i a) { return use((const __m256i) a); }\n#endif\n"
+                        "#ifndef NO_WORDS\n#define NO_WORDS\n#endif\nstruct Code {\n#ifndef NO_WORDS\n    void and(int a, int b) {}\n    bool not (int a) { return a; }\n#endif\n};\n");
+    b.write("CMakeLists.txt", "option(FRAMEWORK x)\noption(USE_PLUS x)\noption(BUILD_TEXT x)\noption(NO_WORDS x)\nset(CELL_BITS 32 CACHE STRING x)\n");
+    b.write("deep.h", "#ifdef DEEP\n#include \"not_there.h\"\n#endif\n");
+    b.write("deep.cpp", "#include \"deep.h\"\nstruct Decoder {\n    int a;\n#ifdef DEEP\n    Deep state;\n#endif\n};\n"
+                        "#ifdef LOAD_WEIGHTS\nint load(Decoder& d) { return d.state.load(); }\n#endif\n");
+    b.write("gnu.h", "#ifdef FONT_DEBUG\nstatic int\nshow_all (int a)\n{\n    return a;\n}\n#endif\n");
+    b.write("gnu2.cpp", "#include \"gnu.h\"\n#include \"gnu.cpp\"\n");
     b.write("wrap.cpp", "#include \"check.c\"\nint main(void) { return 1; }\n");
     b.write("third_party/libtiny/include/tiny.h", "int Shrink(int a);\n");
     b.write("tiny.cpp", "#ifdef WITH_LIBTINY\n#include <tiny.h>\nint tiny = Stretch(1);\n#endif\n"
                         "#ifdef WITH_OWN\n#include \"own.h\"\nint own = Vanished(1);\n#endif\n"
                         "#ifdef PLUGIN\nvoid attach(HINSTANCE h) {}\n#endif\n"
+                        "#ifdef OLD_SOCKETS\nint shut(int s) { return closesocket(s); }\n#endif\n"
                         "#ifdef TYPO\nvoid detach(misspelt h) {}\n#endif\n"
                         "#ifdef BREAKS\nvoid breaks() { __asm int 3; }\n#endif\n"
                         "#ifdef SHADER\nStructuredBuffer<float3> points;\n#endif\n"
@@ -674,10 +785,10 @@ static void test_not_the_option()
     for (const char* f : {"one.cpp", "two.cpp", "three.cpp", "four.cpp"}) // more than try looks at
         b.write(f, "#define API extern\n#include \"api.h\"\n");
     b.write("open.cpp", "#include \"api.h\"\n#include \"plus.h\"\nint more,\n    and_more,\n    a_lot;\n");
-    b.database("one", {"wrap.cpp", "tiny.cpp", "one.cpp", "two.cpp", "three.cpp", "four.cpp", "open.cpp", "hash.cpp", "hash2.cpp", "facts.cpp"}, "-DFRAMEWORK -DUSE_PLUS -fno-exceptions -fno-rtti -Ithird_party/libtiny/include");
+    b.database("one", {"wrap.cpp", "tiny.cpp", "one.cpp", "two.cpp", "three.cpp", "four.cpp", "open.cpp", "hash.cpp", "hash2.cpp", "facts.cpp", "gnu2.cpp", "deep.cpp", "wide.cpp"}, "-DFRAMEWORK -DUSE_PLUS -fno-exceptions -fno-rtti -Ithird_party/libtiny/include");
     CHECK(b.run({"record", "-p", "one", "--job", "one"}).code == 0);
     auto o = b.run({"try", "one.rsu.json", "-p", "one"});
-    CHECK(o.code == 1 && o.has("3 options do not compile"));
+    CHECK(o.code == 1 && o.has("4 options do not compile"));
     auto under = [&](const char* title, const char* option) {
         const size_t w = o.text.find(option), t = w == o.text.npos ? w : o.text.rfind("\n" + std::string(title), w);
         return t != o.text.npos && o.text.find("\n  ", t + 1) != o.text.npos && [&] {
@@ -691,10 +802,17 @@ static void test_not_the_option()
     CHECK(under("errors in other code", "  FRAMEWORK off  ("));
     CHECK(under("written for another platform", "  WITH_LIBTINY  ("));
     CHECK(under("written for another platform", "  PLUGIN  ("));
+    CHECK(under("written for another platform", "  FAST_WIDE  ("));
+    CHECK(under("asks for something else", "  NO_WORDS off  (") && o.has("wants -fno-operator-names, see wide.cpp:"));
+    CHECK(under("written for another platform", "  OLD_SOCKETS  ("));
     CHECK(under("DOES NOT COMPILE, uses a name", "  WITH_OWN  ("));
     CHECK(under("DOES NOT COMPILE, uses a name", "  TYPO  ("));
     CHECK(under("DOES NOT COMPILE, uses a name", "  NEW_BENCH  ("));
     CHECK(under("asks for something else", "  OTHER_BENCH  ("));
+    CHECK(under("needs a second option", "  SHOW_ALL  ("));
+    CHECK(under("asks for something else", "  LOAD_WEIGHTS  (") && o.has("with -DDEEP: deep.h:2: "));
+    CHECK(under("asks for something else", "  MY_USER_MALLOC  (") && o.has("my_user_malloc is for you to supply, MY_USER_MALLOC says so"));
+    CHECK(under("DOES NOT COMPILE, uses a name", "  MY_USER_CALLOC  ("));
     CHECK(under("asks for something else", "  CELL_BITS  ("));
     CHECK(under("asks for something else", "  BUILD_TEXT  ("));
     CHECK(under("written for another platform", "  FSTYPE_IN_STAT  ("));
@@ -783,7 +901,8 @@ static void test_try()
     CHECK(o.has("leads into the branch: 1\n  STUCK"));
     const size_t ok = o.text.find("\ncompiles: ");
     CHECK(ok != o.text.npos && o.text.find("  GOOD", ok) != o.text.npos && o.text.find("  BAD", ok) == o.text.npos);
-    CHECK(o.text.find("  FAR", ok) == o.text.npos); // inside for gcc, in other code for clang
+    CHECK(o.has("FAR  (-DFAR, entered 1 of 1)\n    a.cpp:23: ")); // where the macro is, not where it is used
+    CHECK(o.text.find("  FAR", ok) == o.text.npos);
     CHECK(!fs::exists(b.dir / "a.cpp.o"));
 
     CHECK(b.run({"try", "one.rsu.json", "-p", "one", "--option", "GOOD"}).code == 0);
@@ -816,11 +935,14 @@ int main()
     test_indented();
     test_counter();
     test_either();
+    test_unclear();
     test_precompiled();
     test_baseline();
     test_conditions();
     test_closed();
     test_try();
+    test_arithmetic();
+    test_right_command();
     test_try_harder();
     test_not_ours();
     test_not_the_option();
