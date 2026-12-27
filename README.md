@@ -1,4 +1,4 @@
-# rsUnbuilt
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/banner-light.webp"><img width="100%" src="docs/images/art/banner-dark.webp" alt="rsUnbuilt. A light switch under a cobweb."></picture>
 
 Which of your build options has no CI job ever compiled?
 
@@ -25,9 +25,13 @@ not entered, platform or compiler: 1
 1 option never built
 ```
 
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/how-light.webp"><img width="100%" src="docs/images/art/how-dark.webp" alt="Three steps. Every CI job notes which branches it compiled. The notes are put together. What is left has never been compiled."></picture>
+
 This is version 0.8.0. Expect rough edges.
 
 ## Three commands
+
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/use-light.webp"><img align="right" width="110" src="docs/images/art/use-dark.webp" alt=""></picture>
 
 You need CMake 3.20 and a C++20 compiler. There are no other dependencies.
 
@@ -128,6 +132,8 @@ code that GCC 13 lets through.
 SHA-256, everywhere else it compiles it. This repository uses the action on
 itself, see [ci.yml](.github/workflows/ci.yml).
 
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/divider-light.webp"><img width="100%" src="docs/images/art/divider-dark.webp" alt=""></picture>
+
 ## Starting with an old project
 
 One library we tried started with 230 options. Accept what is there and fail
@@ -180,6 +186,8 @@ always with a reason:
 
 ## What it cannot tell you
 
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/limits-light.webp"><img align="right" width="110" src="docs/images/art/limits-dark.webp" alt=""></picture>
+
 * That an option works. "Entered" means one job compiled the branch, not that
   a test ran it.
 * Anything about combinations. If `A` and `B` are each built once, code that
@@ -193,6 +201,8 @@ always with a reason:
 * Options that choose whole files. A source file that no job compiled is
   counted at the end and does not change the exit code.
 * That an option is fine because `try` compiled it. The linker never runs.
+
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/divider-light.webp"><img width="100%" src="docs/images/art/divider-dark.webp" alt=""></picture>
 
 ## Where it runs
 
@@ -227,6 +237,8 @@ list of accepted options, which is what a CI check needs. If you want numbers
 about portability, use Code Base Investigator.
 
 ## Licence
+
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/license-light.webp"><img align="right" width="110" src="docs/images/art/license-dark.webp" alt=""></picture>
 
 GPL-3.0-or-later. Keep the [NOTICE](NOTICE) file with every copy, and say so if
 you changed the program.
