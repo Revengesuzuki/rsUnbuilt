@@ -101,7 +101,7 @@ again.
 - The first run of the changed rules on 21 others with 483 options gave 16, 2 of them
   wrong and 2 doubtful. The wrong ones were a vector type in a file that is not built
   for that processor, and functions named `and` and `or`, which need
-  `-fno-operator-names`. Both are recognised now. No new group was tried after that.
+  `-fno-operator-names`. Both are recognised now.
 - 44 of these projects were also configured, recorded and tried with Clang 18. 1,274
   options ended under the same heading as with GCC 13 and 19 under another one, and
   8 are options for one of the two compilers. It was 31 before `blame` in `try.cpp`
@@ -119,8 +119,33 @@ again.
   expression (`guess` in `condition.cpp`), another command that brings a macro
   (`another`), or an option around the branch that goes away with the first one
   (`insist_`). Most of the 27 are dead code or for another platform.
-- 46 options that are known to be broken are kept as a check. 45 are still found,
-  the last one was repaired by its project.
+- 0.9.0 was tried on three more groups, see the table in the README. What the wrong
+  alarms had in common, and what recognises it now: `-DTRACE` next to a switch that is
+  broken by itself (`broken_without` in `try.cpp`), a name that a build file sets
+  together with the option (`value_from`), a default that is on for another system
+  only (`default_elsewhere`), a C++20 module (`exports`), an option that others
+  switch on (`umbrella`), `HAVE_X_H` that nobody asked for (`header_unasked`), a
+  function of a library in another version (`declared` in `CompilerError`), names that a
+  script writes (`generated` in `names.cpp`), and a struct with an `#include` in it
+  (`put_together`).
+- Two mistakes came up on the way. The search for a second option did not go back to
+  an option that was no use alone but is needed as the third. And GCC places an error
+  from a macro at the macro, so a broken use inside the option's code went under
+  `errors in other code`. The notes that GCC prints say where the use is.
+- A header that is glued together from others, with `#line` for each of them, made
+  `record` count lines of the original headers, one line off in the project where we saw
+  it. 36 of its 93 options were wrong. Only text behind a real `#include` counts now
+  (`really_in` in `preprocess.cpp`).
+- 120 options that the report named, picked at random, were read while its rules were
+  changed: 14 were no options, among them processors, endianness, and defaults that a
+  platform picks through a second macro (`platform_made` in `classify.cpp`). The
+  README has the count for the next 60.
+- What is left of the wrong alarms: a number type that every file has to be built with
+  again, an option for one other system whose errors name the project's own variables, and
+  a part of a user interface without the toolkit below it.
+- 71 options that are known to be broken are kept as a check. All 71 are found.
+  Four of them were lost for a while to rules of 0.9.0 that said too much, which no
+  test had shown.
 - Time on two cores, 0.2.0 and then 0.3.0: 9 min 36 s and 3 min 17 s for a
   project with 519 options, 11 min 38 s and 8 min 45 s for the largest one.
 - The largest one again, 0.4.0, on another machine and with a log of every
@@ -211,10 +236,9 @@ again.
    branches whether `MY_ON_LINUX` is 1, and so does `learn_states` for
    `AT_LEAST(9)`. What no branch asks for alone stays unknown.
 3. `#if !IS_ON()`, where the source defines `IS_ON()` as 0 or 1 in two arms: `try`
-   does not look for the way to the other definition.
-4. Three options in one project are `NOT TRIED` because a header in the build
-   folder sets them. Only the project itself is copied.
-5. From 21 January only checks and bug fixes. Last release 23 January 2027.
+   does not look for the way to the other definition. None of 69 new projects
+   has it, so there is no rule for it.
+4. From 21 January only checks and bug fixes. Last release 23 January 2027.
 
 ## Making a release
 

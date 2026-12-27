@@ -84,6 +84,10 @@ If another tool ships compiler-backed recording and merging before 10 January,
   library or in the option itself, a comment that tells the user to define it,
   an `#if` that asks for it next to the option, or `AC_DEFINE` and the template
   of a configuration header.
+- An alarm needs an error that goes away without the option. If the other switches
+  that lead into the branch break the file by themselves, it is no alarm.
+- A header in the build folder is changed in the copy like one of the project. The
+  copy keeps both folders side by side, because commands may use `../`.
 - The release holds one program, static, for x86-64 Linux. `prebuilt.txt` ties
   it to the exact sources, so the action never runs an old one.
 - Bugs found in other projects are not written down in this repository before

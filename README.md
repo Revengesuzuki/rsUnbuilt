@@ -27,7 +27,7 @@ not entered, platform or compiler: 1
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/how-light.webp"><img width="100%" src="docs/images/art/how-dark.webp" alt="Three steps. Every CI job notes which branches it compiled. The notes are put together. What is left has never been compiled."></picture>
 
-This is version 0.8.0. Expect rough edges.
+This is version 0.9.0. Expect rough edges.
 
 ## Three commands
 
@@ -113,19 +113,25 @@ If the code does not compile, `try` looks for the reason before it blames you:
 The exit code is 1 for the first two and 2 when the project did not compile
 before anything was changed.
 
-How often is it wrong? We ran it on 45 C and C++ projects that we had not looked at
-while writing the rules, and read every alarm. The first 24 projects, with 822
-never-built options, gave 24 alarms, 17 real ones and 7 wrong ones. Most of the 7 came
-from code for DOS or a game console. We changed the rules after that, and the 7 are gone.
+How often is it wrong? We ran it on 69 C and C++ projects that we had not looked at
+while writing the rules, in three groups, and read every alarm. The rules were
+changed after each group.
 
-The other 21 projects had 483 options and gave 16 alarms: 12 real ones, 2 wrong ones
-and 2 that we could not decide. The real ones use something that the project has
-renamed, removed or never included. Both wrong ones are recognised now. Your project
-may well hold a pattern that we have not met yet.
+| Projects | Never-built options | Alarms | Real | Wrong | Not decided |
+|---|---|---|---|---|---|
+| 33 | 1,329 | 32 | 24 | 8 | |
+| 22 | 702 | 29 | 22 | 7 | |
+| 14 | 657 | 65 | 12 | 50 | 3 |
 
-GCC and Clang mostly agree. We tried 44 of these projects with both. 1,274 options
-ended under the same heading and 19 under another one, mostly because Clang refuses
-code that GCC 13 lets through.
+So one alarm in four was wrong in a project of a new kind, and in the last group
+one project alone gave 46 of the wrong ones: a script makes most of its names during
+the build. Version 0.9.0 recognises all but two of the 65. On the
+same projects it raises one new wrong alarm and finds two more real ones. The real ones use something
+that the project has renamed, removed or never included, or hold a plain typing
+mistake. Your project may well hold a pattern that we have not met yet.
+
+GCC and Clang mostly agree. In 19 of these projects 806 options ended under the same
+heading with both and 22 under another one, most of those in one library.
 
 `action.yml` wraps all three commands and moves the records between jobs. On
 64-bit Intel Linux it downloads the program from the release and checks its
@@ -173,10 +179,11 @@ An option counts when it is all that is missing. `USE_POLL` is reported for
 that some job entered.
 
 `--all` also lists every branch that is no option, with its place, so you can
-check the sorting. It is a set of rules and it makes mistakes. In 20 C and C++ projects version
-0.1.0 named 502 options. We read 60 of them, picked at random: 2 were clearly not options
-and 3 more were debatable. Most of the 20 were recorded with a single build, so
-the count says nothing about their CI.
+check the sorting. It is a set of rules and it makes mistakes. In 55 C and C++ projects it
+named about 1,900 options. We read 60 of them, picked at random: 3 were clearly not
+options, all three names of a platform or a compiler, and 5 more were debatable. The
+three are recognised now. Each project was recorded with a single build, so the count
+says nothing about their CI.
 
 Some options are left unbuilt on purpose. Name them in `.rsunbuilt-allow`,
 always with a reason:
@@ -197,7 +204,8 @@ always with a reason:
 * What a build system lists but does not build. `compile_commands.json` is
   taken at its word.
 * Branches after a `#line` directive, as in generated parsers. They are
-  counted as `NOT CHECKED`.
+  counted as `NOT CHECKED`. A header that is reached only by `#line` in another
+  one counts as not read.
 * Options that choose whole files. A source file that no job compiled is
   counted at the end and does not change the exit code.
 * That an option is fine because `try` compiled it. The linker never runs.
