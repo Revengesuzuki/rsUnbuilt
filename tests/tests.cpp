@@ -257,7 +257,21 @@ static void test_rule()
             "#ifdef ENABLE_CARD_DOS\nint c3;\n#endif\n#ifdef ENABLE_VFS_3DS\nint c4;\n#endif\n#ifdef NRF52_SERIES\nint c5;\n#endif\n" // 81, 84, 87
             "#ifdef __AVX__\n#define CPU_WIDE\n#endif\n#ifndef USE_WIDE\n#ifdef CPU_WIDE\n#define USE_WIDE\n#endif\n#endif\n"
             "#ifdef USE_WIDE\nint c6;\n#endif\n" // 98
-            "#ifdef APPLE_IOS\nint c7;\n#endif\n#ifdef LIB_MIPS_OPT\nint c8;\n#endif\n#ifdef CORTEXA15\nint c9;\n#endif\n#ifdef LIB_OS_WIN\nint d1;\n#endif\n#ifdef LIB_BIG_ENDIAN\nint d2;\n#endif\n"); // 101, 104, 107, 110, 113
+            "#ifdef APPLE_IOS\nint c7;\n#endif\n#ifdef LIB_MIPS_OPT\nint c8;\n#endif\n#ifdef CORTEXA15\nint c9;\n#endif\n#ifdef LIB_OS_WIN\nint d1;\n#endif\n#ifdef LIB_BIG_ENDIAN\nint d2;\n#endif\n" // 101, 104, 107, 110, 113
+            "#if !1 && !defined SMALL\n#define SMALL int\n#else\n#ifndef EOF\nint d3;\n#endif\n#endif\n" // 119
+            "#ifdef hpux11\nint d4;\n#endif\n#ifdef SYS_WINNT\nint d5;\n#endif\n#ifdef SCAN_DO_NOT_COMPILE\nint d6;\n#endif\n" // 123, 126, 129
+            "#if defined _WIN32 && !defined USE_PAGES\n#define USE_PAGES 1\n#endif\n#if USE_PAGES\nint d7;\n#endif\n" // 135
+            "#if !defined QUEUE || defined __DOXYGEN__\n#define QUEUE 0\n#endif\n#if QUEUE\nint d8;\n#endif\n" // 141
+            "#ifdef apollo\nint d9;\n#endif\n#ifdef R_SWIG\nint e1;\n#endif\n#ifdef LIB__UNIX__\nint e2;\n#endif\n" // 144, 147, 150
+            "#ifdef DOC_HIDDEN\nint e3;\n#endif\n#ifdef LIB_M68K\nint e4;\n#endif\n"); // 153, 156
+    b.write("doc/Doxyfile.in", "INPUT = .\nPREDEFINED = LOUD \\\n  \"DOC_HIDDEN\"\n");
+    std::string parts = "#ifdef NOISE\nint noise;\n#endif\n"; // a script wrote them
+    for (std::string w : {"cat", "cp", "ls", "mv", "rm", "tr", "wc", "dd", "du", "df", "id"}) {
+        parts += "#ifdef FOR_" + w + "\n#define TT this." + w + "\n#endif\n";
+        if (w != "id")
+            b.write("tools/" + w + ".c", "#define FOR_" + w + "\n#include \"parts.h\"\n");
+    }
+    b.write("parts.h", parts);
     b.write("table.inc", "#ifdef GET_NAMES\nint c;\n#endif\n#undef GET_NAMES\n");
     Project p;
     p.load(b.dir.string());
@@ -292,7 +306,15 @@ static void test_rule()
     CHECK(at(84).kind == Kind::Platform);
     CHECK(at(87).kind == Kind::Platform);
     CHECK(at(98).kind == Kind::Derived);
-    for (int line : {101, 104, 107, 110, 113})
+    CHECK(at(119).kind == Kind::Constant);
+    CHECK(at(129).kind == Kind::Constant);
+    CHECK(at(135).kind == Kind::Derived);
+    CHECK(at(153).kind == Kind::Docs);
+    CHECK(at(141).kind == Kind::Option);
+    const Scan& h = p.sources.at("parts.h");
+    CHECK(p.judge(h, 0, {}, {}, {}).kind == Kind::Option);
+    CHECK(p.judge(h, h.branches.size() - 1, {}, {}, {}).kind == Kind::Derived);
+    for (int line : {101, 104, 107, 110, 113, 123, 126, 144, 147, 150, 156})
         CHECK(at(line).kind == Kind::Platform);
     b.write("abstract.h", "// how it looks\n#undef LIB_ABSTRACT_\n#ifdef LIB_ABSTRACT_\nclass list;\n#ifdef INNER\nint i;\n#endif\n\n#endif // LIB_ABSTRACT_\n\n");
     b.write("switch.c", "#undef NOISY\n#ifdef NOISY\nint n;\n#endif\nint code;\n");
@@ -667,6 +689,7 @@ static void test_try_harder()
                    "#define FIRST\n#ifdef FIRST\nint first;\n#elif defined(SECOND)\nint second = missing_second;\n#endif\n"
                    "#ifndef MODE_SAFE\n#define MODE_SAFE 7\n#endif\n#ifndef MODE\n#define MODE 1\n#endif\n#if MODE == MODE_SAFE\nint safe;\n#endif\n"
                    "#if WITH_RED\nint lamp = 1;\n#elif WITH_BLUE\nint blue;\n#endif\n#if WITH_BLUE\nchar lamp = 2;\n#endif\n" // one of them
+                   "#ifdef NESTED\nint outer(void)\n{\n    int inner(void) { return 1; }\n    return inner();\n}\n#endif\n" // GCC has that
                    "int main(void) { return 0; }\n");
     const std::string cc = std::string(CXX).find("clang") != std::string::npos ? "clang" : "gcc";
     b.database("one", {"a.c"}, "-std=c99", cc);
@@ -694,6 +717,7 @@ static void test_try_harder()
     CHECK(after("asks for something else", "  FOR_SCREENS  (-DFOR_SCREENS") && o.has("screen_t is in screen.h, which is not included"));
     CHECK(after("errors in other code", "  REMOTE  (-DREMOTE"));
     CHECK(after("written for another platform", "  EXPLORER  (-DEXPLORER"));
+    CHECK(cc == "gcc" ? o.text.find("  NESTED  (-DNESTED") > o.text.find("\ncompiles: ") : after("written for another platform", "  NESTED  (-DNESTED"));
 
     // the project was not touched and the copy is gone
     std::string text;
@@ -705,9 +729,10 @@ static void test_not_ours()
 {
     Sandbox b;
     b.write("configure.ac", "# AC_DEFINE([NOT_THIS])\nAC_DEFINE_UNQUOTED( [UDF_FUNC], [$f], [x])\nAC_DEFINE([USE_UDF], [1], [x])\n");
+    b.write("meson.build", "conf = configuration_data()\n# conf.set('NOR_THIS', 1)\nconf.set10('IN_THE_LAB', true)\n");
     b.write("state.h", "#if !defined(GENERIC) && !defined(FIELDS)\n#define GENERIC\n#endif\n#ifdef GENERIC\n#define FIELDS\n#endif\n"
                        "struct state {\n    int a;\n#ifndef GENERIC\n    FIELDS\n#endif\n};\n");
-    b.write("a.cpp", "#include \"state.h\"\n#define UDF_FORMAT 1\n#ifdef USE_UDF\nint udf = UDF_FUNC;\n#endif\n"
+    b.write("a.cpp", "#include \"state.h\"\n#define UDF_FORMAT 1\n#ifdef USE_UDF\nint udf = UDF_FUNC;\n#endif\n#ifdef FUZZING\nint fuzzing = IN_THE_LAB;\n#endif\n"
                      "#ifdef USES_PCRE\nusing ::Regex;\n#else\nclass Regex {};\n#endif\nRegex *regex;\n"
                      "#ifdef APP_PLATFORM_CONSOLE\nint ask() { return prompt_user(); }\n#elif defined(APP_PLATFORM_WINDOWS)\nint window;\n#endif\n"
                      "#undef LOCAL\n#ifdef LOCAL\nint local_a;\n#endif\n"
@@ -730,10 +755,11 @@ static void test_not_ours()
     auto o = b.run({"try", "one.rsu.json", "-p", "one"});
     CHECK(o.code == 0);
     CHECK(o.has("UDF_FUNC is set by the configure script"));
+    CHECK(o.has("IN_THE_LAB is set by the configure script"));
     CHECK(o.has("FIELDS is for you to define, see state.h:1"));
     const size_t foreign = o.text.find("written for another platform, a compiler or a library: ");
     CHECK(foreign != o.text.npos && o.text.find("  USES_PCRE  (", foreign) != o.text.npos && o.text.find("  APP_PLATFORM_CONSOLE  (", foreign) != o.text.npos);
-    CHECK(o.has("  LOCAL  (-DLOCAL in a copy of a.cpp:17, b.cpp:2, entered 2 of 2)"));
+    CHECK(o.has("  LOCAL  (-DLOCAL in a copy of a.cpp:20, b.cpp:2, entered 2 of 2)"));
     CHECK(o.has("  OLD  (-DOLD -DUNSAFE, entered 1 of 1)"));
     CHECK(o.has("  CACHED  (-DCACHED -DROOMY, entered 1 of 1)"));
     CHECK(o.has("  ENDIAN_LITTLE off  (-DENDIAN_BIG -UENDIAN_LITTLE, entered 1 of 1)"));
@@ -758,12 +784,33 @@ static void test_not_the_option()
     b.write("wide.cpp", "#ifdef FAST_WIDE\nint wide(__m256i a) { return use((const __m256i) a); }\n#endif\n"
                         "#ifndef NO_WORDS\n#define NO_WORDS\n#endif\nstruct Code {\n#ifndef NO_WORDS\n    void and(int a, int b) {}\n    bool not (int a) { return a; }\n#endif\n};\n");
     b.write("CMakeLists.txt", "option(FRAMEWORK x)\noption(USE_PLUS x)\noption(BUILD_TEXT x)\noption(NO_WORDS x)\nset(CELL_BITS 32 CACHE STRING x)\n");
-    b.write("options.cmake", "add_definitions(-DBIG_PAGES -DPAGE_FOLDER=${FOLDER} -DLOCK_STYLE=1)\n");
+    b.write("options.cmake", "add_definitions(-DBIG_PAGES -DPAGE_FOLDER=${FOLDER} -DLOCK_STYLE=1)\nmy_definition(PAGE_PLACE=\"${PLACE}\")\n");
+    std::string many;
+    for (int n = 0; n < 250; ++n)
+        many += "struct Named" + std::to_string(n) + " { const char* name; };\n";
+    b.write("a_names.h", many);
+    b.write("opcodes.cpp", "#include \"a_names.h\"\nstruct Opcode {\n    int size;\n#ifdef KEEP_NAMES\n    const char* name;\n#endif\n};\n"
+                           "#ifdef DUMP_CODE\nconst char* first(Opcode* o) { return o->name; }\n#endif\n");
+    std::string texts, list = "/* Do not edit this file, make creates it. */\n";
+    for (const char* w : {"one", "two", "three", "four", "five", "six", "seven"}) {
+        texts += std::string("char text_") + w + "[] = \"x\";\n";
+        list += std::string("extern char text_") + w + "[];\n";
+    }
+    b.write("texts.cpp", "#include \"texts.h\"\n" + texts + "#ifdef USE_COLOR\nchar text_red[] = \"red\";\n#endif\n");
+    b.write("texts.h", list);
+    b.write("print.cpp", "#include \"texts.h\"\n#ifdef USE_COLOR\nchar* red = text_red;\n#endif\n#ifdef NO_SUCH_TEXT\nchar* blue = text_blue;\n#endif\n"
+                         "#ifdef WITH_DIRECTORY\n#include <ldap.h>\n#endif\n#ifdef LDAP_FEATURE_X\nLDAPURLDesc* url;\n#endif\n");
+    b.write("ban.cpp", "#include <string.h>\n#ifdef BAN_COPY\n#define strcpy strcpy_is_banned\n#endif\nvoid ban(char* a) { strcpy(a, \"\"); }\n");
+    b.write("engine.cpp", "#ifdef WITH_SSL\nstruct engine { int ssl; };\n#endif\n#ifdef WITH_TLS\nstruct engine { long tls; };\n#endif\nengine* e;\n"
+                            "struct outer { union { int a; } in; };\n#ifdef NO_NAME\nint no_name(outer* o) { return o->in.b; }\n#endif\n");
+    b.write("gpg.h", "#include <gpg_is_not_there.h>\nint gpg_decrypt(int a);\n");
+    b.write("module.h", "#ifdef WITH_GPG\n#include <gpg_is_not_there.h>\n#endif\n");
+    b.write("crypt.cpp", "#include \"module.h\"\n#ifdef WITH_GPG\n#include \"gpg.h\"\n#endif\n#ifdef USE_AUTOCRYPT\nint letter = gpg_decrypt(1);\n#endif\n");
     b.write("asm.h", "#ifndef FOR_ASM\ntypedef long word;\n#endif\nextern int some;\n#ifdef LONG_WORDS\n#ifndef FOR_ASM\nextern word w;\n#endif\n#endif\n"
                        "#ifdef FOR_ASM\n#ifdef LONG_WORDS\nextern word v;\n#endif\n#endif\n");
     b.write("asm2.cpp", "#define FOR_ASM\n#include \"asm.h\"\n");
     b.write("asm.cpp", "#include \"asm.h\"\nword more_words;\n"
-                       "#ifdef BIG_PAGES\nconst char* folder = PAGE_FOLDER;\n#endif\n#ifndef LOCK_STYLE\n#ifdef __HAIKU__\n#define LOCK_STYLE 1\n#else\n#define LOCK_STYLE 0\n#endif\n#endif\n#if LOCK_STYLE\nint lock(struct statfs& f) { return f.f_flags; }\n#endif\n"
+                       "#ifdef BIG_PAGES\nconst char* folder = PAGE_FOLDER;\n#endif\n#ifdef OTHER_PAGES\nconst char* place = PAGE_PLACE;\n#endif\n#ifndef LOCK_STYLE\n#ifdef __HAIKU__\n#define LOCK_STYLE 1\n#else\n#define LOCK_STYLE 0\n#endif\n#endif\n#if LOCK_STYLE\nint lock(struct statfs& f) { return f.f_flags; }\n#endif\n"
                        "#ifdef __mips__\n#define SMALL_CPU 1\n#endif\n#if SMALL_CPU\n#define HALF_WORDS 1\n#endif\n#ifndef HALF_WORDS\n#define HALF_WORDS 0\n#endif\n#if HALF_WORDS\nint half = high_half;\n#endif\n"
                        "struct Tail { int zz_seek; };\n#define TAIL_SEEK(t) ((t)->seek)\n#ifdef HARDEN\nint harden(Tail* t) { return TAIL_SEEK(t); }\n#endif\n"
                        "#ifdef MAKE_X64_MASM\nhalf @ half\n#endif\n"
@@ -801,10 +848,10 @@ static void test_not_the_option()
     for (const char* f : {"one.cpp", "two.cpp", "three.cpp", "four.cpp"}) // more than try looks at
         b.write(f, "#define API extern\n#include \"api.h\"\n");
     b.write("open.cpp", "#include \"api.h\"\n#include \"plus.h\"\nint more,\n    and_more,\n    a_lot;\n");
-    b.database("one", {"wrap.cpp", "tiny.cpp", "one.cpp", "two.cpp", "three.cpp", "four.cpp", "open.cpp", "hash.cpp", "hash2.cpp", "facts.cpp", "gnu2.cpp", "deep.cpp", "wide.cpp", "asm.cpp", "asm2.cpp"}, "-DFRAMEWORK -DUSE_PLUS -fno-exceptions -fno-rtti -Ithird_party/libtiny/include");
+    b.database("one", {"wrap.cpp", "tiny.cpp", "one.cpp", "two.cpp", "three.cpp", "four.cpp", "open.cpp", "hash.cpp", "hash2.cpp", "facts.cpp", "gnu2.cpp", "deep.cpp", "wide.cpp", "asm.cpp", "asm2.cpp", "crypt.cpp", "opcodes.cpp", "texts.cpp", "print.cpp", "ban.cpp", "engine.cpp"}, "-DWITH_SSL -DFRAMEWORK -DUSE_PLUS -fno-exceptions -fno-rtti -Ithird_party/libtiny/include");
     CHECK(b.run({"record", "-p", "one", "--job", "one"}).code == 0);
     auto o = b.run({"try", "one.rsu.json", "-p", "one"});
-    CHECK(o.code == 1 && o.has("5 options do not compile"));
+    CHECK(o.code == 1 && o.has("7 options do not compile"));
     auto under = [&](const char* title, const char* option) {
         const size_t w = o.text.find(option), t = w == o.text.npos ? w : o.text.rfind("\n" + std::string(title), w);
         return t != o.text.npos && o.text.find("\n  ", t + 1) != o.text.npos && [&] {
@@ -832,6 +879,15 @@ static void test_not_the_option()
     CHECK(under("asks for something else", "  CELL_BITS  ("));
     CHECK(under("asks for something else", "  LONG_WORDS  (") && o.has("does not compile with the other switches alone"));
     CHECK(under("asks for something else", "  BIG_PAGES  (") && o.has("PAGE_FOLDER is set in options.cmake:1"));
+    CHECK(under("needs a second option", "  DUMP_CODE  (-DDUMP_CODE with -DKEEP_NAMES"));
+    CHECK(under("asks for something else", "  USE_COLOR  (") && o.has("text_red is in texts.cpp, and a script lists such names in texts.h"));
+    CHECK(under("DOES NOT COMPILE, uses a name", "  NO_SUCH_TEXT  ("));
+    CHECK(under("written for another platform", "  LDAP_FEATURE_X  ("));
+    CHECK(under("asks for something else", "  BAN_COPY  (") && o.has("the name strcpy_is_banned is there to stop the compiler"));
+    CHECK(under("DOES NOT COMPILE, errors inside", "  NO_NAME  ("));
+    CHECK(under("needs a second option", "  WITH_TLS  (-DWITH_TLS with -UWITH_SSL"));
+    CHECK(under("asks for something else", "  OTHER_PAGES  (") && o.has("PAGE_PLACE is set in options.cmake:2"));
+    CHECK(under("asks for something else", "  USE_AUTOCRYPT  (") && o.has("with -DWITH_GPG: module.h:2: "));
     CHECK(under("written for another platform", "  ON_MACS  ("));
     CHECK(under("written for another platform", "  LOCK_STYLE  ("));
     CHECK(under("DOES NOT COMPILE, errors inside", "  HARDEN  ("));
@@ -867,6 +923,7 @@ static void test_wants_more()
                        "#ifdef NEW_LIBRARY\nint init() { return lib_init(1, 2); }\n#endif\n"
                        "#ifdef WIDE_TEXT\nint wide(int a) { return towupper(a); }\n#endif\n"
                        "#if defined(WINDOW_GTK) || defined(WINDOW_MOTIF)\n#define WINDOW\n#endif\n#ifdef WINDOW\nint window() { return open_window(); }\n#endif\n"
+                       "#ifdef WINDOW\nint box() { return 1; }\n#endif\n#ifdef POPUP\nint popup() { return box() + open_window(); }\n#endif\n"
                        "#ifdef FAST_EXIT\nvoid leave(const Codec::Frame& f) { static_cast<const Codec::Frame&>(f).stop(); }\n#endif\n#ifdef USE_CODEC\n#include <Codec/Frame.h>\n#endif\n"
                        "#ifdef __mips__\n#define CARD_LOCK 1\n#endif\n#ifndef CARD_LOCK\n#define CARD_LOCK 0\n#endif\nint card_open();\nint card_close();\nint card_read();\n#if CARD_LOCK\nint card() { return card_raed(); }\n#endif\n"
                        "namespace fine { int least(int, int); int least(int, int, int); }\n#ifdef TWO_WAYS\nint two() { return fine::least(1); }\n#endif\n"
@@ -890,6 +947,8 @@ static void test_wants_more()
     }
     CHECK(o.has("the build generates the names with SPOKEN_") && o.has("State takes members from another file") && o.has("WITH_MOUNTS is set by the configure script"));
     CHECK(o.has("WINDOW comes with one of those in a.cpp:16"));
+    const size_t popup = o.text.find("  POPUP  (-DPOPUP with -DWINDOW");
+    CHECK(popup != o.text.npos && o.text.find("WINDOW comes with one of those in a.cpp:16", popup) != o.text.npos);
     if (!o.has("written for another platform, a compiler or a library: 2")) {
         std::cerr << o.text;
         ++failed;
