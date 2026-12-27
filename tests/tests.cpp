@@ -857,8 +857,8 @@ static void test_wants_more()
     b.write("sys/library.h", "int lib_init(int a);\n");
     std::string words = "#include \"words.h\"\n", generated = "#define W(a) a\nenum {";
     for (int i = 0; i < 50; ++i) {
-        generated += "W(WORD_" + std::to_string(i) + "),";
-        words += "int w" + std::to_string(i) + " = WORD_" + std::to_string(i) + ";\n";
+        generated += "W(SPOKEN_" + std::to_string(i) + "),";
+        words += "int w" + std::to_string(i) + " = SPOKEN_" + std::to_string(i) + ";\n";
     }
     b.write("p/words.h", generated + "};\n");
     b.write("p/ssl.h", "#ifdef LIB_CRYPTO\nstruct Session { int id; };\n#endif\nstruct Peer {\n    int fd;\n#if LIB_SSL || LIB_COMPAT\n    Session* session;\n#endif\n};\n");
@@ -872,7 +872,7 @@ static void test_wants_more()
                        "namespace fine { int least(int, int); int least(int, int, int); }\n#ifdef TWO_WAYS\nint two() { return fine::least(1); }\n#endif\n"
                        "#include <atomic>\n#ifdef PLAIN_ATOMIC\natomic<int> counter;\n#endif\n"
                        // words that a script writes
-                       + words + "#ifdef NEW_WORDS\nint fresh = WORD_FRESH;\n#endif\n"
+                       + words + "#ifdef NEW_WORDS\nint fresh = SPOKEN_FRESH;\n#endif\n"
                        "struct State {\n#include \"members.inc\"\n};\n#ifdef NEW_MEMBER\nint member(State& s) { return s.fresh; }\n#endif\n"
                        "#ifdef WITH_MOUNTS\nint mounts() { return listmounts(); }\n#endif\n"
                        "#ifdef WRONG\nint own(int);\nint wrong() { return own(1, 2); }\n#endif\n");
@@ -888,9 +888,12 @@ static void test_wants_more()
         CHECK(o.has("4 options do not compile"));
         CHECK(o.has("towupper is in <wctype.h>, and HAVE_WCTYPE_H is not set"));
     }
-    CHECK(o.has("the build generates the names with WORD_") && o.has("State takes members from another file") && o.has("WITH_MOUNTS is set by the configure script"));
+    CHECK(o.has("the build generates the names with SPOKEN_") && o.has("State takes members from another file") && o.has("WITH_MOUNTS is set by the configure script"));
     CHECK(o.has("WINDOW comes with one of those in a.cpp:16"));
-    CHECK(o.has("written for another platform, a compiler or a library: 2"));
+    if (!o.has("written for another platform, a compiler or a library: 2")) {
+        std::cerr << o.text;
+        ++failed;
+    }
 }
 
 // The build folder stands next to the project and holds its config.h.
