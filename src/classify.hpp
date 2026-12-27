@@ -44,6 +44,8 @@ public:
 
     // file:line where the option is offered or gets its default, empty if nowhere
     std::string declared(const std::string& macro) const;
+    // the build file line with -DX=..., for a macro that no #if reads, or empty
+    std::string value_from(const std::string& macro) const;
 
     // compared: the macro is read as a number
     Kind macro_kind(const std::string& m, const std::map<std::string, int>& origins, bool compared) const;
@@ -56,6 +58,10 @@ public:
     bool tested(const std::string& m) const { return tested_.count(m) != 0; } // by any #if
     bool names_platforms(const std::string& prefix) const; // some tested macro is the prefix and a known platform
     bool has_default(const std::string& m) const { return defaults_.count(m) != 0; }
+    // does a line without a guard set it where only some platforms get to
+    bool set_for_platform(const std::string& m) const;
+    // named in a configure script that is not from Autoconf
+    bool scripted(const std::string& m) const { return scripted_.count(m) != 0; }
     bool configured(const std::string& m) const { return configured_.count(m) != 0 || autoconf_.count(m) != 0; }
 
 private:
@@ -63,12 +69,14 @@ private:
                         const std::set<std::string>& on, const std::set<std::string>& off) const;
     bool wraps_option(const std::string& cond, const std::string& name) const;
     void note_origin(const Scan& s, int branch, const std::string& m, std::string_view define);
+    bool platform_made(const std::string& m, int depth) const; // set for some platforms and nothing else
     void read_build_file(const std::string& rel, const std::string& text);
 
     std::set<std::string> tested_;
     std::set<std::string> called_;                // AT_LEAST in #if AT_LEAST(9)
     std::map<std::string, std::string> defaults_; // #ifndef X / #define X
     std::map<std::string, std::string> offered_;  // option(X) and -DX in build files
+    std::map<std::string, std::string> values_;   // -DX=... where no #if reads X
     std::set<std::string> asked_;                 // the option() ones of those
     std::set<std::string> fixed_;                 // #define X without a guard, or a computed default
     // For those, and for what they are made of: the names in the conditions
@@ -76,6 +84,7 @@ private:
     std::map<std::string, std::set<std::string>> made_by_;
     std::set<std::string> results_;               // NAME in check_c_source_compiles(... NAME)
     std::set<std::string> configured_;            // #cmakedefine X, or #undef X in a template
+    std::set<std::string> scripted_;
     std::set<std::string> autoconf_;   // AC_DEFINE([X], ...), an option as often as a result
     std::set<std::string> in_code_;               // used outside directives
     std::set<std::string> parts_;                 // #ifdef X, later #undef X in an .inc file: picks a part of it for one #include

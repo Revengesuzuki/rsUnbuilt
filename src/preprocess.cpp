@@ -131,10 +131,15 @@ private:
             }
             path += l[i++];
         }
-        auto [it, fresh] = places_.try_emplace(path);
-        if (fresh)
-            it->second = place(path);
-        now_ = it->second;
+        const std::string_view flags = l.substr(std::min(i + 1, l.size()));
+        if (really_in(path, flags.starts_with(" 1"), flags.starts_with(" 2"))) {
+            auto [it, fresh] = places_.try_emplace(path);
+            if (fresh)
+                it->second = place(path);
+            now_ = it->second;
+        } else {
+            now_ = {nullptr, now_.origin, {}};
+        }
         n_ = n;
         comment_ = false;
         ++markers;
@@ -142,6 +147,28 @@ private:
         if (now_.lines && n > 1 && l.find(" 2", i) != l.npos)
             mark(*now_.lines, n - 1);
         return true;
+    }
+
+    // A header can be made of others and say so with #line 1 "other.h". The text
+    // is not that of other.h then, and its lines may be numbered in another way.
+    // Only the markers for a real #include carry a flag.
+    std::vector<std::string> open_; // files, the innermost at the end
+    bool really_in(const std::string& path, bool enter, bool back)
+    {
+        if (path.empty() || path[0] == '<') {
+            if (!enter)
+                open_.resize(std::min<size_t>(1, open_.size()));
+            return true;
+        }
+        if (enter || open_.empty()) {
+            open_.push_back(path);
+            return true;
+        }
+        if (back) {
+            const auto at = std::find(open_.rbegin(), open_.rend(), path);
+            open_.resize(at != open_.rend() ? size_t(open_.rend() - at) : std::max<size_t>(1, open_.size() - 1));
+        }
+        return path == open_.back() || real_path(*command_, path) == real_path(*command_, open_.back());
     }
 
     Place place(const std::string& path)

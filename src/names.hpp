@@ -53,6 +53,8 @@ public:
     const Site& documented(const std::string& name);
     // how many names of this family the project defines, and how many it only uses for other platforms
     int family_size(const std::string& family);
+    // TEXT_ if compiled code is full of TEXT_ names without a definition: something generates them
+    std::string generated(const std::string& name);
     int foreign_family_size(const std::string& family);
     // is there an #include for a file of that name which the project does not have
     bool library(const std::string& word);
@@ -68,6 +70,7 @@ private:
     struct Found {
         std::vector<std::pair<int, int>> lines; // file and line of what looks like a definition
         bool elsewhere = false;                 // used in a branch for another platform
+        bool used = false;                      // used where some job gets to
     };
     const Entry& look_up(const std::string& name);
     void read_all();
@@ -79,6 +82,7 @@ private:
     std::vector<std::pair<const std::string*, const Scan*>> files_;
     std::unordered_map<std::string_view, Found> all_; // the names point into the lines of the scans
     std::unordered_map<std::string, std::pair<int, int>> families_;
+    std::map<std::string, std::string> generated_; // by the part of the name in front of each _
     std::once_flag read_names_, read_includes_, read_defines_, read_tests_;
     std::unordered_map<std::string, std::vector<Arm>> tests_;
     std::map<std::string, std::vector<Site>> defines_, undefs_;

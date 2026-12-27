@@ -62,9 +62,15 @@ Mirror::Mirror(const std::string& root, const std::string& build)
     dir_ = t;
     try {
         // a build folder inside the project is copied with it
-        if (!build.empty() && build.rfind(root + "/", 0) != 0)
-            folders_.emplace_back(build, dir_ + "/build");
-        folders_.emplace_back(root, dir_ + "/root");
+        if (!build.empty() && build.rfind(root + "/", 0) != 0) {
+            // side by side as they are, commands may lead from one to the other with ../
+            const auto [r, b] = std::mismatch(root.begin(), root.end(), build.begin(), build.end());
+            parent_ = root.substr(0, root.rfind('/', size_t(r - root.begin())));
+            folders_.emplace_back(build, dir_ + build.substr(parent_.size()));
+            folders_.emplace_back(root, dir_ + root.substr(parent_.size()));
+        } else {
+            folders_.emplace_back(root, dir_ + "/root");
+        }
         for (auto& [from, to] : folders_)
             copy(from, to);
     } catch (...) {
@@ -80,7 +86,7 @@ Mirror::~Mirror()
 
 void Mirror::copy(const std::string& from, const std::string& to) const
 {
-    fs::create_directory(to);
+    fs::create_directories(to);
     std::error_code ec;
     auto it = fs::recursive_directory_iterator(from, fs::directory_options::skip_permission_denied, ec);
     for (; !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
@@ -181,6 +187,8 @@ Command Mirror::inside(const Command& c) const
             i += n ? n : 1;
         }
     };
+    if (!parent_.empty() && r.dir == parent_)
+        r.dir = dir_;
     move(r.dir);
     for (size_t i = 1; i < r.args.size(); ++i) // the compiler stays where it is
         move(r.args[i]);

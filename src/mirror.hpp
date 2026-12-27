@@ -33,7 +33,7 @@ private:
     void copy(const std::string& from, const std::string& to) const;
     std::string twin(const std::string& path) const; // empty if there is none
 
-    std::string dir_;
+    std::string dir_, parent_; // parent_: of project and build folder, when both are copied
     std::vector<std::pair<std::string, std::string>> folders_; // original and copy
     std::vector<std::string> changed_; // originals
 };

@@ -45,31 +45,38 @@ bool platform_name(const std::string& m)
     if (starts(m, "__") || (m.size() > 1 && m[0] == '_' && std::isupper(static_cast<unsigned char>(m[1]))))
         return true;
     static const std::set<std::string> names = {
-        "aix", "amiga", "amigaos", "android", "applec", "atarist", "beos", "bsd", "bsdi", "c_plusplus", "cbmc", "cplusplus", "cygwin", "darwin", "djgpp", "dos", "dos32", "dos32x", "emscripten",
-        "freebsd", "haiku", "hpux", "i386", "linux", "lint", "macintosh", "macos", "macosx", "mingw", "mingw32", "mips", "msdos",
+        "aix", "amiga", "amigaos", "android", "applec", "atari", "atarist", "beos", "bsd", "bsdi", "c_plusplus", "cbmc", "compiler_clang", "compiler_gcc", "compiler_msvc", "cplusplus", "cygwin", "darwin", "djgpp", "dos", "dos32", "dos32x", "emscripten",
+        "freebsd", "haiku", "hpux", "i386", "i486", "i586", "i686", "linux", "lint", "macintosh", "macos", "macosx", "mingw", "mingw32", "mips", "msdos",
         "msvc", "netbsd", "next", "openbsd", "os2", "os400", "osx", "qnx", "rc_invoked", "riscos", "sgi", "solaris", "sparc", "sun",
         "sunos", "sunos4", "sunos5", "svr4", "swig", "symbian", "sys16bit", "ultrix", "under_ce", "unicode", "unix", "vax", "vms", "vxworks", "watcom", "win16", "win32", "win64", "wince",
         "windows", "winrt"};
     std::string l = lower(m);
-    if (names.count(l) || l == "_cplusplus_" || starts(m, "TARGET_OS_") || starts(m, "TARGET_CPU_") || starts(m, "WINAPI_"))
+    if (names.count(l) || l == "_cplusplus_" || l == "os_win" || l.ends_with("_os_win") || starts(m, "TARGET_OS_") || starts(m, "TARGET_CPU_") || starts(m, "WINAPI_"))
         return true;
+    for (const char* order : {"little_endian", "littleendian", "big_endian", "bigendian"}) // LIB_BIG_ENDIAN
+        if (l.ends_with(order))
+            return true;
     // AIX_CC, PROJECT_UNIX_OPENBSD, SENDFILE_IS_MACOSX: the platform is the first or last word
     static const std::set<std::string> words = {
         "aarch64", "arm", "arm64", "armv7", "armv8", "loongarch", "loongarch64", "mips", "mips64", "neon", "power8", "power9", "powerpc", "ppc", "ppc32", "ppc64",
         "riscv", "riscv32", "riscv64", "s390", "s390x", "sparc", "sparc64", "altivec", "lasx", "lsx", "rvv", "sve", "sve2", "vsx", "esp32", "esp8266", "espidf", "stm32", "nrf51", "nrf52", "nrf53", "nrf91",
         "3ds", "dreamcast", "gamecube", "ps2", "ps3", "ps4", "ps5", "psp", "psp2", "vita", "wii", "wiiu", "xbox",
-        "aix", "android", "bsd", "cygwin", "darwin", "djgpp", "dos", "dos32", "dos32x", "emscripten", "freebsd", "haiku", "hpux", "icc", "linux", "macos", "macosx",
-        "freertos", "mingw", "msdos", "msvc", "netbsd", "nuttx", "openbsd", "osx", "qnx", "solaris", "threadx", "vxworks", "wasm", "watcom", "win32", "win64", "winapi", "wince", "windows", "zephyr"};
+        "aix", "android", "bsd", "cygwin", "darwin", "djgpp", "dragonfly", "dragonflybsd", "dos", "dos32", "dos32x", "emscripten", "freebsd", "haiku", "hpux", "icc", "ios", "linux", "macos", "macosx",
+        "freertos", "mingw", "msdos", "msvc", "netbsd", "nuttx", "openbsd", "osx", "plan9", "qnx", "solaris", "threadx", "vxworks", "wasm", "watcom", "win32", "win64", "winapi", "wince", "windows", "zephyr"};
     if (words.count(l.substr(0, l.find('_'))) || words.count(l.substr(l.rfind('_') + 1)))
         return true;
     // FOO_DLL_IMPORT, BUILD_DLL, USE_WIN32_IDN
     static const std::set<std::string> anywhere = {"dll", "win32", "win64", "wince", "winapi", "msvc", "mingw", "freertos", "nuttx", "vxworks", "watcom", "zephyr",
-                                                   "aarch64", "arm", "arm64", "neon", "loongarch", "powerpc", "ppc32", "ppc64", "riscv", "riscv32", "riscv64", "s390x",
+                                                   "aarch64", "arm", "arm32", "arm64", "neon", "loongarch", "mips", "powerpc", "ppc32", "ppc64", "riscv", "riscv32", "riscv64", "s390x",
                                                    "altivec", "lasx", "lsx", "rvv", "sve", "sve2", "vsx"};
     for (size_t b = 0; b != l.npos && b < l.size();) {
         size_t e = l.find('_', b);
-        if (anywhere.count(l.substr(b, e == l.npos ? e : e - b)))
+        const std::string w = l.substr(b, e == l.npos ? e : e - b);
+        if (anywhere.count(w))
             return true;
+        for (const char* model : {"armv", "cortexa", "cortexm", "loongson", "neoverse", "ppc"}) // CORTEXA15, PPC970
+            if (starts(w, model) && w.find_first_of("0123456789") != w.npos)
+                return true;
         b = e == l.npos ? e : e + 1;
     }
     return false;
@@ -250,6 +257,8 @@ void Project::read_build_file(const std::string& rel, const std::string& text)
             std::string w = word_at(i + 2);
             if (tested_.count(w))
                 offered_.emplace(w, where(i));
+            else if (const size_t e = i + 2 + w.size(); e < text.size() && text[e] == '=')
+                values_.emplace(w, where(i));
             i += 1 + w.size();
             continue;
         }
@@ -332,6 +341,7 @@ void Project::note_origin(const Scan& s, int branch, const std::string& m, std::
 void Project::load(const std::string& root)
 {
     std::vector<std::pair<std::string, std::string>> build, templates;
+    std::vector<std::string> configure;
     std::error_code ec;
     auto it = fs::recursive_directory_iterator(root, fs::directory_options::skip_permission_denied, ec);
     for (; !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
@@ -348,6 +358,8 @@ void Project::load(const std::string& root)
         const std::string rel = p.string().substr(root.size() + 1);
         const bool source = source_name(ext), builds = build_name(name, ext), tmpl = ext == ".in" || ext == ".cmake" || ext == ".cmakein";
         std::string text;
+        if (name == "configure" && read_file(p.string(), text) && text.find("GNU Autoconf") == text.npos)
+            configure.push_back(std::move(text));
         if (!(source || builds || tmpl) || !read_file(p.string(), text))
             continue;
         if (source) {
@@ -366,6 +378,11 @@ void Project::load(const std::string& root)
         if (builds)
             build.emplace_back(rel, std::move(text));
     }
+
+    for (auto& t : configure)
+        for (auto& w : identifiers(t))
+            if (tested_.count(w))
+                scripted_.insert(w);
 
     // Macros that tested ones are made of: #define X ARCH(x), #define ARCH(x) __has_x(x)
     std::map<std::string, std::vector<std::vector<std::string>>> bodies;
@@ -387,6 +404,13 @@ void Project::load(const std::string& root)
                     todo.push_back(w);
     }
 
+    struct Default {
+        const Scan* scan;
+        int branch;
+        std::string_view define;
+        std::vector<std::string> between; // names in the conditions between #ifndef X and its #define X
+    };
+    std::multimap<std::string, Default> defaults;
     for (auto& [rel, s] : sources) {
         std::vector<int> owner(s.lines.size() + 2, -1);
         for (size_t k = 0; k < s.branches.size(); ++k)
@@ -424,6 +448,7 @@ void Project::load(const std::string& root)
                 continue;
             }
             bool guarded = false, computed = false;
+            std::vector<std::string> between;
             for (int b = owner[i + 1]; b >= 0 && !guarded; b = s.branches[size_t(b)].parent) {
                 const Branch& g = s.branches[size_t(b)];
                 auto ids = identifiers(g.cond);
@@ -434,7 +459,7 @@ void Project::load(const std::string& root)
                 for (const Branch& x : s.branches)
                     if (x.chain == g.chain && x.line <= g.line)
                         for (auto& w : identifiers(x.cond))
-                            computed |= platform_name(w) || probe_name(w);
+                            computed |= platform_name(w) || probe_name(w), between.push_back(w);
             }
             // an include guard: #ifndef X, #define X and then the whole header
             const int in = owner[i + 1];
@@ -442,14 +467,22 @@ void Project::load(const std::string& root)
                 && !s.branches[size_t(in)].own.empty() && s.branches[size_t(in)].own[0] == int(i) + 1
                 && (guard_name(m) || s.branches[size_t(in)].end - s.branches[size_t(in)].line > 20);
             // a function-like macro is not a switch
-            if (guarded && !computed && !guards && !(n < rest.size() && rest[n] == '('))
+            if (guarded && !computed && !guards && !(n < rest.size() && rest[n] == '(')) {
                 defaults_.emplace(m, rel + ":" + std::to_string(i + 1));
-            else {
+                defaults.emplace(m, Default{&s, in, rest, between});
+            } else {
                 fixed_.insert(m);
                 note_origin(s, in, m, rest);
             }
         }
     }
+    // #ifndef USE_WIDE, #ifdef CPU_WIDE, #define USE_WIDE, and __AVX__ decides about CPU_WIDE
+    for (auto& [m, d] : defaults)
+        if (std::any_of(d.between.begin(), d.between.end(), [&, &m = m](auto& w) { return w != m && platform_made(w, 0); })) {
+            defaults_.erase(m);
+            fixed_.insert(m);
+            note_origin(*d.scan, d.branch, m, d.define);
+        }
     for (auto& [rel, text] : templates) {
         Scan s = scan_source(text);
         for (auto& l : s.lines) {
@@ -462,6 +495,27 @@ void Project::load(const std::string& root)
     }
     for (auto& [rel, text] : build)
         read_build_file(rel, text);
+}
+
+bool Project::platform_made(const std::string& m, int depth) const
+{
+    if (platform_name(m))
+        return true;
+    const auto by = made_by_.find(m);
+    return depth < 6 && !defaults_.count(m) && by != made_by_.end() && !by->second.empty()
+        && std::all_of(by->second.begin(), by->second.end(), [&](auto& w) { return w == m || (!w.empty() && platform_made(w, depth + 1)); });
+}
+
+bool Project::set_for_platform(const std::string& m) const
+{
+    const auto by = made_by_.find(m);
+    return fixed_.count(m) && by != made_by_.end() && std::any_of(by->second.begin(), by->second.end(), [&](auto& w) { return platform_made(w, 0); });
+}
+
+std::string Project::value_from(const std::string& m) const
+{
+    const auto it = values_.find(m);
+    return it == values_.end() ? std::string() : it->second;
 }
 
 std::string Project::declared(const std::string& m) const

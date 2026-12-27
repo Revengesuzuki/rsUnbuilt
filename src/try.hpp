@@ -20,6 +20,7 @@ struct CompilerError {
     std::string text;
     std::string earlier; // file of the first definition, when the error is about a second one
     bool value = false;  // the text of a macro from the command line is what does not fit
+    std::string declared; // file of the function that is called with too many or too few arguments
     std::vector<std::pair<std::string, int>> macros; // Clang: where the macros in that line are defined
 };
 bool parse_error(const std::string& line, CompilerError& e);

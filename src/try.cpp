@@ -107,7 +107,7 @@ void blame(const Finding& g, CompilerError& e)
     if (inside(g, e))
         return;
     for (auto& [file, line] : e.macros)
-        if (CompilerError at{file, line, e.text, e.earlier, e.value, {}}; inside(g, at)) {
+        if (CompilerError at{file, line, e.text, e.earlier, e.value, e.declared, {}}; inside(g, at)) {
             e = at;
             return;
         }
@@ -168,18 +168,22 @@ std::optional<Errors> compile(const Command& c, const Flags& flags, const std::s
             if (l.find("previous", n) != l.npos || l.find("originally", n) != l.npos)
                 if (parse_error(l.replace(n, 8, ": error: "), e) && out.back().earlier.empty())
                     out.back().earlier = place(e.file);
+            if ((out.back().text.find("arguments to function") != l.npos || out.back().text.find("no matching function") != l.npos)
+                && (l.find("declared here", n) != l.npos || l.find("candidate", n) != l.npos))
+                if (std::string t = l; parse_error(t.replace(n, 8, ": error: "), e)) // std::min has more than one
+                    out.back().declared = out.back().declared.empty() ? place(e.file) : "?";
             out.back().value |= l.rfind("<command line>:", 0) == 0; // clang: expanded from macro
-            if (l.find("expanded from macro", n) != l.npos)
+            if (l.find("expanded from macro", n) != l.npos || l.find("in expansion of macro", n) != l.npos || l.find("in definition of macro", n) != l.npos)
                 if (parse_error(l.replace(l.find(": note: "), 8, ": error: "), e))
                     out.back().macros.emplace_back(place(e.file), e.line);
         } else if (const char* p = "<command-line>: error: "; l.rfind(p, 0) == 0) {
-            out.push_back({"<command-line>", 0, l.substr(std::string_view(p).size()), {}, true, {}});
+            out.push_back({"<command-line>", 0, l.substr(std::string_view(p).size()), {}, true, {}, {}});
         } else if (first.empty() && l.find("error") != l.npos) {
             first = l;
         }
     }
     if (out.empty())
-        out.push_back({c.file, 0, first.empty() ? "the compiler failed without a message" : first, {}, false, {}});
+        out.push_back({c.file, 0, first.empty() ? "the compiler failed without a message" : first, {}, false, {}, {}});
     return out;
 }
 
@@ -429,7 +433,7 @@ private:
         a.state = State::Refused;
         for (auto& [at, x] : redefined_)
             if (!header(at.file)) {
-                a.errors.insert(a.errors.begin(), x.first + " is set by " + at.file.substr(f_.root.size() + 1) + ":" + std::to_string(at.line));
+                a.errors.insert(a.errors.begin(), x.first + " is set by " + (ours(at.file) ? at.file.substr(f_.root.size() + 1) : at.file) + ":" + std::to_string(at.line));
                 break;
             }
         return a;
@@ -919,6 +923,8 @@ private:
         return ext == ".h" || ext == ".hh" || ext == ".hpp" || ext == ".hxx";
     }
 
+    bool ours(const std::string& file) const { return file.rfind(f_.root + "/", 0) == 0; }
+
     // A source file that defines a macro does it for the headers that follow.
     // But a single #define or #undef, for #ifs that follow in the same file, is
     // a switch that is meant to be changed there. Other source files may have
@@ -927,10 +933,10 @@ private:
     {
         if (header(at.file))
             return true;
-        if (at.file.rfind(f_.root + "/", 0) != 0)
+        if (loose_) // also what the build system wrote: #define UPPER, #include "../kernel.c"
+            return ours(at.file) || (!f_.build.empty() && at.file.rfind(f_.build + "/", 0) == 0);
+        if (!ours(at.file))
             return false;
-        if (loose_)
-            return true;
         const std::string file = at.file.substr(f_.root.size() + 1);
         const auto s = f_.a.project.sources.find(file);
         if (s == f_.a.project.sources.end())
@@ -1101,7 +1107,7 @@ private:
         else
             for (size_t k = 0; k < l.starts.size(); ++k)
                 a.state = std::max(a.state, weigh(s, l, l.starts[k], k + 1 < l.starts.size() ? l.starts[k + 1] : l.errors.size()));
-        if ((a.state == State::Unnamed && (foreign_company(l) || own_platform())) || ((a.state == State::Unnamed || a.state == State::Broken) && names_other_system()))
+        if ((a.state == State::Unnamed && (foreign_company(l) || own_platform())) || ((a.state == State::Unnamed || a.state == State::Broken) && (names_other_system() || default_elsewhere(l))))
             a.state = State::Foreign;
         if (a.state == State::Unnamed && std::any_of(l.errors.begin(), l.errors.end(), [&](auto& e) { return asks_for_file(e.text) && !our_folder(e.text); }))
             a.state = State::Refused; // the names are in that file
@@ -1111,6 +1117,18 @@ private:
                     a.state = State::Refused;
                     hint_ = n + " is the result of a configure check";
                 }
+        if (a.state == State::Unnamed)
+            for (auto& [n, v] : s)
+                if (v && *v && f_.a.project.scripted(n)) {
+                    a.state = State::Refused;
+                    hint_ = n + " is set by the configure script";
+                }
+        if (a.state >= State::Unnamed && umbrella())
+            a.state = State::Refused;
+        if (a.state >= State::Unnamed && l.where.empty() && broken_without(s)) {
+            a.state = State::Refused;
+            hint_ = "does not compile with the other switches alone";
+        }
         if (a.state == State::Refused && !hint_.empty())
             a.errors.push_back(hint_);
         for (int pass = 0; pass < 2; ++pass) // those that explain the state first
@@ -1120,6 +1138,88 @@ private:
                     a.errors.push_back(print(e));
             }
         return a;
+    }
+
+    // struct State {, #include "generated/members.h", };
+    bool put_together(const std::string& type)
+    {
+        for (const Site& d : names_.definitions(type)) {
+            const auto& lines = f_.a.project.sources.at(d.file).lines;
+            int depth = 0;
+            bool open = false;
+            for (size_t n = size_t(d.line) - 1; n < lines.size() && n < size_t(d.line) + 1000 && (!open || depth > 0); ++n) {
+                if (std::string_view rest; directive(lines[n], &rest) == "include" && open) {
+                    hint_ = type + " takes members from another file, see " + d.file + ":" + std::to_string(n + 1);
+                    return true;
+                }
+                for (char c : lines[n])
+                    depth += c == '{' ? 1 : c == '}' ? -1 : 0, open |= c == '{';
+                if (!open && lines[n].find(';') != lines[n].npos)
+                    break;
+            }
+        }
+        return false;
+    }
+
+    // #if defined(WINDOW_GTK) || defined(WINDOW_MOTIF), #define WINDOW: with
+    // WINDOW alone there is nothing below it.
+    bool umbrella()
+    {
+        for (auto& o : option_names())
+            for (const Site& d : names_.defines(o)) {
+                const Scan& s = f_.a.project.sources.at(d.file);
+                for (int b = Names::branch_at(s, d.line); b >= 0; b = s.branches[size_t(b)].parent) {
+                    const Branch& x = s.branches[size_t(b)];
+                    const auto ids = identifiers(x.cond);
+                    if (!x.entered && std::count_if(ids.begin(), ids.end(), [&](auto& w) { return w.starts_with(o + "_"); }) > 1) {
+                        hint_ = o + " comes with one of those in " + d.file + ":" + std::to_string(x.line);
+                        return true;
+                    }
+                }
+            }
+        return false;
+    }
+
+    // #ifdef HAVE_WCHAR_H, #include <wchar.h>, and nobody asked whether the
+    // header is there. It is, and the missing name stands in it.
+    bool header_unasked(const std::vector<std::string>& names, const CompilerError& e, const Look& l)
+    {
+        if (names.empty())
+            return false;
+        for (auto& [file, lines] : l.files) {
+            const auto s = f_.a.project.sources.find(file);
+            if (s == f_.a.project.sources.end() || (file != e.file && !header(file)))
+                continue;
+            for (const Branch& b : s->second.branches) {
+                const auto ids = identifiers(b.cond);
+                if (b.entered || ids.size() != 1 || ids[0].rfind("HAVE_", 0) != 0 || !ids[0].ends_with("_H") || f_.a.origins.count(ids[0]))
+                    continue;
+                for (int n = b.body; n <= b.end && size_t(n) <= s->second.lines.size(); ++n) {
+                    std::string_view rest;
+                    if (directive(s->second.lines[size_t(n) - 1], &rest) != "include" || rest.empty() || rest[0] != '<')
+                        continue;
+                    const std::string name(rest.substr(1, rest.find('>') - 1));
+                    std::string text;
+                    if (!read_file("/usr/include/" + name, text))
+                        continue;
+                    for (size_t at = text.find(names[0]); at != text.npos; at = text.find(names[0], at + 1))
+                        if (at == 0 || !is_word(text[at - 1])) { // glibc keeps towupper elsewhere, towupper_l is here
+                            hint_ = names[0] + " is in <" + name + ">, and " + ids[0] + " is not set";
+                            return true;
+                        }
+                }
+            }
+        }
+        return false;
+    }
+
+    // -DASSEMBLER -DTRACE: is there an error without the option too?
+    bool broken_without(const Settings& s) const
+    {
+        Settings others = s;
+        for (auto& n : option_names())
+            others.erase(n);
+        return !others.empty() && std::any_of(chosen_.begin(), chosen_.end(), [&](size_t i) { return !ask(i, to_flags(others), false, {})->empty(); });
     }
 
     std::string hint_; // about a name that the user has to define
@@ -1157,14 +1257,23 @@ private:
             if (uses_value(s, e) || e.text.find("static assertion failed") != e.text.npos || e.text.find("static_assert failed") != e.text.npos
                 || (!m.names.empty() && caught(m.names[0], e)) || compiler_word(e.text) || wants_flag(e.text) || operator_name(e) || instead_of_option(m.names.empty() ? word_before(e.text) : m.names[0]))
                 now = State::Refused;
-            else if (microsoft_line(e))
+            else if (e.text.rfind("expected", 0) == 0 && exports(e))
+                now = State::Refused, hint_ = "belongs into a C++20 module";
+            else if (microsoft_line(e) || (!e.declared.empty() && e.declared[0] == '/')) // for another version of a library
                 now = State::Foreign;
+            else if (const std::string g = m.names.empty() || !m.owner.empty() || from_elsewhere(m.names[0]) ? std::string() : names_.generated(m.names[0]); !g.empty()) {
+                hint_ = m.names[0] + ": the build generates the names with " + g;
+                return State::Refused;
+            } else if (!m.owner.empty() && put_together(m.owner))
+                now = State::Refused;
+            else if (header_unasked(m.names, e, l))
+                now = State::Refused;
             else if (!e.earlier.empty() && (e.earlier != e.file || renames(e)))
                 now = State::Elsewhere;
             else if (first == State::NotEntered && !m.names.empty() && m.owner.empty() && promised(m.names[0]))
                 return State::Refused; // what follows is about its relatives
             else if (!m.owner.empty())
-                now = !our_type(m.owner) && m.owner.find('<') == m.owner.npos ? State::Foreign : State::Broken;
+                now = (m.owner == "stat" || !our_type(m.owner) || out_of_reach(m.owner)) && m.owner.find('<') == m.owner.npos ? State::Foreign : State::Broken;
             else if (!m.names.empty() && std::all_of(m.names.begin(), m.names.end(), [&](auto& n) { return names_.definitions(n).empty(); })) {
                 now = names_.foreign(m.names[0]) || from_elsewhere(m.names[0]) || vendored(e.file) ? State::Foreign : State::Unnamed;
                 if (const Site& d = names_.documented(m.names[0]); now == State::Unnamed && d.line) {
@@ -1173,6 +1282,9 @@ private:
                 } else if (now == State::Unnamed && f_.a.project.configured(m.names[0]) && !f_.a.origins.count(m.names[0])) {
                     now = State::Refused;
                     hint_ = m.names[0] + " is set by the configure script";
+                } else if (const std::string at = f_.a.project.value_from(m.names[0]); now == State::Unnamed && !at.empty()) {
+                    now = State::Refused; // -DBIG_PAGES -DPAGE_FOLDER=/mnt/pages
+                    hint_ = m.names[0] + " is set in " + at;
                 } else if (now == State::Unnamed && user_supplied(m.names[0])) {
                     now = State::Refused;
                 }
@@ -1248,6 +1360,10 @@ private:
             "KDEBUG", "KDTRACE_HOOKS", "KTR", "LOCKDEBUG", "MAC", "MACH_ASSERT", "MROUTING", "RATELIMIT", "REGRESSION", "TCP_OFFLOAD", "VIMAGE", "WITNESS"};
         const std::vector<std::string> options = option_names();
         if (std::any_of(options.begin(), options.end(), [&](auto& o) { return kernel.count(o) && f_.a.project.declared(o).empty(); }))
+            return true;
+        std::string low = name; // Codec::Frame and #include <Codec/Frame.h>, but not std::atomic and <atomic>
+        std::transform(low.begin(), low.end(), low.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+        if (low.size() > 4 && low != name && names_.library(low))
             return true;
         const std::string f = family(name);
         if (f.empty())
@@ -1543,11 +1659,48 @@ private:
         return foreign;
     }
 
+    // #ifndef LOCK_STYLE, #if defined(__APPLE__), #define LOCK_STYLE 1: the
+    // default is on over there and off here, so the code is for over there. Not
+    // when it asks for a name like the project's own, that is a mistake anywhere.
+    bool default_elsewhere(const Look& l)
+    {
+        for (auto& e : l.errors)
+            if (inside(g_, e) && e.text.find("storage size") == e.text.npos && e.text.find("incomplete") == e.text.npos)
+                for (auto& n : missing_names(e.text).names)
+                    if (const std::string f = family(n); !names_.definitions(n).empty() || (!f.empty() && names_.family_size(f) >= 3))
+                        return false;
+        const std::vector<std::string> names = option_names();
+        return !g_.off && std::any_of(names.begin(), names.end(), [&](auto& n) {
+            const auto& all = names_.defines(n);
+            return f_.a.project.set_for_platform(n) && std::any_of(all.begin(), all.end(), [&](const Site& d) {
+                std::string_view rest;
+                directive(f_.a.project.sources.at(d.file).lines[size_t(d.line) - 1], &rest);
+                const size_t v = rest.find_first_not_of(" \t(", std::min(rest.size(), n.size()));
+                return v != rest.npos && rest[v] == '0' && (v + 1 == rest.size() || !is_word(rest[v + 1]));
+            });
+        });
+    }
+
+    // #define BEGIN_EXPORT export {
+    bool exports(const CompilerError& e) const
+    {
+        const auto s = f_.a.project.sources.find(e.file);
+        if (s == f_.a.project.sources.end())
+            return false;
+        for (const Place& p : g_.places)
+            if (p.file == e.file)
+                for (int l = p.line; l <= p.end && size_t(l) <= s->second.lines.size(); ++l)
+                    if (const std::string& t = s->second.lines[size_t(l) - 1]; t.find("export") != t.npos)
+                        if (const auto ids = identifiers(t); std::count(ids.begin(), ids.end(), "export"))
+                            return true;
+        return false;
+    }
+
     // ASK_WINDOWS_FOR_SIZE cannot work here, whatever is wrong with its code.
     bool names_other_system() const
     {
         static const std::set<std::string> systems = {
-            "aix", "android", "cuda", "cygwin", "freebsd", "haiku", "hpux", "ios", "mingw", "msvc", "netbsd", "openbsd", "qnx", "solaris", "wince", "windows", "win32", "win64",
+            "aix", "android", "cuda", "cygwin", "freebsd", "haiku", "hpux", "ios", "masm", "mingw", "msvc", "netbsd", "openbsd", "qnx", "solaris", "wince", "windows", "win32", "win64",
 #ifndef __linux__
             "linux",
 #endif
@@ -1726,6 +1879,7 @@ private:
             if (best.empty())
                 return;
             wish.clear();
+            done.clear(); // what was no use without this one may be now
             all.insert(best.begin(), best.end());
             l = std::move(best_look);
         }
@@ -1942,7 +2096,7 @@ bool parse_error(const std::string& l, CompilerError& e)
     const std::string n = l.substr(line + 1, col - line - 1);
     if (n.empty() || n.size() > 9 || !std::all_of(n.begin(), n.end(), [](unsigned char c) { return std::isdigit(c); }))
         return false;
-    e = {l.substr(0, line), std::stoi(n), l.substr(at + skip), {}, false, {}};
+    e = {l.substr(0, line), std::stoi(n), l.substr(at + skip), {}, false, {}, {}};
     return true;
 }
 

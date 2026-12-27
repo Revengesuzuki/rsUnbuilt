@@ -104,7 +104,7 @@ bool well_known(const std::string& n)
         "WSACleanup", "WSAGetLastError", "WSAStartup", "closesocket", "ioctlsocket",
         "errno_t", "rsize_t", // the optional part of C11
         "ConstantBuffer", "RWStructuredBuffer", "StructuredBuffer", "cbuffer", "float2", "float3", "float4", "float4x4", "sampler2D"};
-    return all.count(n) != 0;
+    return all.count(n) != 0 || n.rfind("vDSP_", 0) == 0; // Apple's Accelerate
 }
 
 // depth: parentheses that are open at the start of the line
@@ -133,6 +133,8 @@ bool looks_like_definition(const std::string& l, size_t at, std::string_view nam
         while (w > 0 && is_word(l[w - 1]))
             --w;
         const std::string before = l.substr(w, b - w);
+        if (next == ':' && e + 1 < l.size() && l[e + 1] == ':') // const Lib::Type&
+            return false;
         if (before == "struct" || before == "union" || before == "class" || before == "enum")
             return next == '{' || next == '\0' || (next == ':' && before != "enum");
         static const std::set<std::string> verbs = {"return", "goto", "case", "sizeof", "else", "delete", "throw", "new", "typename", "using", "namespace"};
@@ -197,6 +199,7 @@ void Names::read_all()
                     const std::string_view name(l.data() + at, e - at);
                     Found& found = part[name];
                     found.elsewhere |= b >= 0 && foreign[size_t(b)];
+                    found.used |= code && (b < 0 || s.branches[size_t(b)].entered);
                     const int line = int(i) + 1;
                     if ((found.lines.empty() || found.lines.back().second != line) && looks_like_definition(l, at, name, depth, i > 0 ? std::string_view(s.lines[i - 1]) : std::string_view(), i + 1 < s.lines.size() ? std::string_view(s.lines[i + 1]) : std::string_view()))
                         found.lines.push_back({int(k), line});
@@ -212,6 +215,7 @@ void Names::read_all()
         for (auto& [name, x] : part) {
             Found& all = all_[name];
             all.elsewhere |= x.elsewhere;
+            all.used |= x.used;
             all.lines.insert(all.lines.end(), x.lines.begin(), x.lines.end());
         }
         part.clear();
@@ -220,6 +224,27 @@ void Names::read_all()
         if (!x.lines.empty() || x.elsewhere)
             if (const std::string f = family(name); !f.empty())
                 ++(x.lines.empty() ? families_[f].second : families_[f].first);
+}
+
+std::string Names::generated(const std::string& name)
+{
+    std::call_once(read_names_, [&] { read_all(); });
+    std::lock_guard l(lock_);
+    for (size_t u = name.find('_', 3); u != name.npos; u = name.find('_', u + 1)) {
+        const std::string prefix = name.substr(0, u + 1);
+        auto [it, fresh] = generated_.try_emplace(prefix);
+        if (fresh) {
+            int without = 0, with = 0;
+            for (auto& [n, x] : all_)
+                if (n.size() > prefix.size() && n.starts_with(prefix))
+                    without += x.used && x.lines.empty(), with += !x.lines.empty();
+            if (without >= 40 && without > 2 * with)
+                it->second = prefix;
+        }
+        if (!it->second.empty())
+            return it->second;
+    }
+    return {};
 }
 
 int Names::family_size(const std::string& f)
