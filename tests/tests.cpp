@@ -254,7 +254,10 @@ static void test_rule()
             "#ifdef __mips__\n#define CPU_IS_BIG 1\n#endif\n#ifndef CPU_IS_BIG\n#define CPU_IS_BIG 0\n#endif\n"
             "#if CPU_IS_BIG\nint c1;\n#endif\n" // 75
             "#ifdef TOOLKIT_VERSION\nint c2;\n#endif\n" // 78
-            "#ifdef ENABLE_CARD_DOS\nint c3;\n#endif\n#ifdef ENABLE_VFS_3DS\nint c4;\n#endif\n#ifdef NRF52_SERIES\nint c5;\n#endif\n"); // 81, 84, 87
+            "#ifdef ENABLE_CARD_DOS\nint c3;\n#endif\n#ifdef ENABLE_VFS_3DS\nint c4;\n#endif\n#ifdef NRF52_SERIES\nint c5;\n#endif\n" // 81, 84, 87
+            "#ifdef __AVX__\n#define CPU_WIDE\n#endif\n#ifndef USE_WIDE\n#ifdef CPU_WIDE\n#define USE_WIDE\n#endif\n#endif\n"
+            "#ifdef USE_WIDE\nint c6;\n#endif\n" // 98
+            "#ifdef APPLE_IOS\nint c7;\n#endif\n#ifdef LIB_MIPS_OPT\nint c8;\n#endif\n#ifdef CORTEXA15\nint c9;\n#endif\n#ifdef LIB_OS_WIN\nint d1;\n#endif\n#ifdef LIB_BIG_ENDIAN\nint d2;\n#endif\n"); // 101, 104, 107, 110, 113
     b.write("table.inc", "#ifdef GET_NAMES\nint c;\n#endif\n#undef GET_NAMES\n");
     Project p;
     p.load(b.dir.string());
@@ -288,6 +291,9 @@ static void test_rule()
     CHECK(at(81).kind == Kind::Platform);
     CHECK(at(84).kind == Kind::Platform);
     CHECK(at(87).kind == Kind::Platform);
+    CHECK(at(98).kind == Kind::Derived);
+    for (int line : {101, 104, 107, 110, 113})
+        CHECK(at(line).kind == Kind::Platform);
     b.write("abstract.h", "// how it looks\n#undef LIB_ABSTRACT_\n#ifdef LIB_ABSTRACT_\nclass list;\n#ifdef INNER\nint i;\n#endif\n\n#endif // LIB_ABSTRACT_\n\n");
     b.write("switch.c", "#undef NOISY\n#ifdef NOISY\nint n;\n#endif\nint code;\n");
     Project q;
@@ -752,6 +758,16 @@ static void test_not_the_option()
     b.write("wide.cpp", "#ifdef FAST_WIDE\nint wide(__m256i a) { return use((const __m256i) a); }\n#endif\n"
                         "#ifndef NO_WORDS\n#define NO_WORDS\n#endif\nstruct Code {\n#ifndef NO_WORDS\n    void and(int a, int b) {}\n    bool not (int a) { return a; }\n#endif\n};\n");
     b.write("CMakeLists.txt", "option(FRAMEWORK x)\noption(USE_PLUS x)\noption(BUILD_TEXT x)\noption(NO_WORDS x)\nset(CELL_BITS 32 CACHE STRING x)\n");
+    b.write("options.cmake", "add_definitions(-DBIG_PAGES -DPAGE_FOLDER=${FOLDER} -DLOCK_STYLE=1)\n");
+    b.write("asm.h", "#ifndef FOR_ASM\ntypedef long word;\n#endif\nextern int some;\n#ifdef LONG_WORDS\n#ifndef FOR_ASM\nextern word w;\n#endif\n#endif\n"
+                       "#ifdef FOR_ASM\n#ifdef LONG_WORDS\nextern word v;\n#endif\n#endif\n");
+    b.write("asm2.cpp", "#define FOR_ASM\n#include \"asm.h\"\n");
+    b.write("asm.cpp", "#include \"asm.h\"\nword more_words;\n"
+                       "#ifdef BIG_PAGES\nconst char* folder = PAGE_FOLDER;\n#endif\n#ifndef LOCK_STYLE\n#ifdef __APPLE__\n#define LOCK_STYLE 1\n#else\n#define LOCK_STYLE 0\n#endif\n#endif\n#if LOCK_STYLE\nint lock(struct statfs& f) { return f.f_flags; }\n#endif\n"
+                       "#ifdef __mips__\n#define SMALL_CPU 1\n#endif\n#if SMALL_CPU\n#define HALF_WORDS 1\n#endif\n#ifndef HALF_WORDS\n#define HALF_WORDS 0\n#endif\n#if HALF_WORDS\nint half = high_half;\n#endif\n"
+                       "struct Tail { int zz_seek; };\n#define TAIL_SEEK(t) ((t)->seek)\n#ifdef HARDEN\nint harden(Tail* t) { return TAIL_SEEK(t); }\n#endif\n"
+                       "#ifdef MAKE_X64_MASM\nhalf @ half\n#endif\n"
+                       "#ifdef LIB_MODULE\n#define LIB_BEGIN export {\n#define LIB_END }\n#else\n#define LIB_BEGIN\n#define LIB_END\n#endif\nLIB_BEGIN int in_module; LIB_END\n#ifdef ON_MACS\nint add() { return vDSP_vadd(1); }\n#endif\n");
     b.write("deep.h", "#ifdef DEEP\n#include \"not_there.h\"\n#endif\n");
     b.write("deep.cpp", "#include \"deep.h\"\nstruct Decoder {\n    int a;\n#ifdef DEEP\n    Deep state;\n#endif\n};\n"
                         "#ifdef LOAD_WEIGHTS\nint load(Decoder& d) { return d.state.load(); }\n#endif\n");
@@ -785,10 +801,10 @@ static void test_not_the_option()
     for (const char* f : {"one.cpp", "two.cpp", "three.cpp", "four.cpp"}) // more than try looks at
         b.write(f, "#define API extern\n#include \"api.h\"\n");
     b.write("open.cpp", "#include \"api.h\"\n#include \"plus.h\"\nint more,\n    and_more,\n    a_lot;\n");
-    b.database("one", {"wrap.cpp", "tiny.cpp", "one.cpp", "two.cpp", "three.cpp", "four.cpp", "open.cpp", "hash.cpp", "hash2.cpp", "facts.cpp", "gnu2.cpp", "deep.cpp", "wide.cpp"}, "-DFRAMEWORK -DUSE_PLUS -fno-exceptions -fno-rtti -Ithird_party/libtiny/include");
+    b.database("one", {"wrap.cpp", "tiny.cpp", "one.cpp", "two.cpp", "three.cpp", "four.cpp", "open.cpp", "hash.cpp", "hash2.cpp", "facts.cpp", "gnu2.cpp", "deep.cpp", "wide.cpp", "asm.cpp", "asm2.cpp"}, "-DFRAMEWORK -DUSE_PLUS -fno-exceptions -fno-rtti -Ithird_party/libtiny/include");
     CHECK(b.run({"record", "-p", "one", "--job", "one"}).code == 0);
     auto o = b.run({"try", "one.rsu.json", "-p", "one"});
-    CHECK(o.code == 1 && o.has("4 options do not compile"));
+    CHECK(o.code == 1 && o.has("5 options do not compile"));
     auto under = [&](const char* title, const char* option) {
         const size_t w = o.text.find(option), t = w == o.text.npos ? w : o.text.rfind("\n" + std::string(title), w);
         return t != o.text.npos && o.text.find("\n  ", t + 1) != o.text.npos && [&] {
@@ -814,6 +830,14 @@ static void test_not_the_option()
     CHECK(under("asks for something else", "  MY_USER_MALLOC  (") && o.has("my_user_malloc is for you to supply, MY_USER_MALLOC says so"));
     CHECK(under("DOES NOT COMPILE, uses a name", "  MY_USER_CALLOC  ("));
     CHECK(under("asks for something else", "  CELL_BITS  ("));
+    CHECK(under("asks for something else", "  LONG_WORDS  (") && o.has("does not compile with the other switches alone"));
+    CHECK(under("asks for something else", "  BIG_PAGES  (") && o.has("PAGE_FOLDER is set in options.cmake:1"));
+    CHECK(under("written for another platform", "  ON_MACS  ("));
+    CHECK(under("written for another platform", "  LOCK_STYLE  ("));
+    CHECK(under("DOES NOT COMPILE, errors inside", "  HARDEN  ("));
+    CHECK(under("written for another platform", "  HALF_WORDS  ("));
+    CHECK(under("written for another platform", "  MAKE_X64_MASM  ("));
+    CHECK(under("asks for something else", "  LIB_MODULE  (") && o.has("belongs into a C++20 module"));
     CHECK(under("asks for something else", "  BUILD_TEXT  ("));
     CHECK(under("written for another platform", "  FSTYPE_IN_STAT  ("));
     CHECK(under("written for another platform", "  SORT_S  ("));
@@ -827,6 +851,45 @@ static void test_not_the_option()
     CHECK(under("compiles", "  AS_STATIC  (-DAS_STATIC, entered 1 of 1)"));
 }
 
+static void test_wants_more()
+{
+    Sandbox b;
+    b.write("sys/library.h", "int lib_init(int a);\n");
+    std::string words = "#include \"words.h\"\n", generated = "#define W(a) a\nenum {";
+    for (int i = 0; i < 50; ++i) {
+        generated += "W(WORD_" + std::to_string(i) + "),";
+        words += "int w" + std::to_string(i) + " = WORD_" + std::to_string(i) + ";\n";
+    }
+    b.write("p/words.h", generated + "};\n");
+    b.write("p/ssl.h", "#ifdef LIB_CRYPTO\nstruct Session { int id; };\n#endif\nstruct Peer {\n    int fd;\n#if LIB_SSL || LIB_COMPAT\n    Session* session;\n#endif\n};\n");
+    b.write("p/a.cpp", "#include \"ssl.h\"\n#include <library.h>\n#ifdef HAVE_WCTYPE_H\n#include <wctype.h>\n#endif\n"
+                       "#if WEB_SSL\nSession one;\nint web(Peer& p) { return p.session->id; }\n#endif\n"
+                       "#ifdef NEW_LIBRARY\nint init() { return lib_init(1, 2); }\n#endif\n"
+                       "#ifdef WIDE_TEXT\nint wide(int a) { return towupper(a); }\n#endif\n"
+                       "#if defined(WINDOW_GTK) || defined(WINDOW_MOTIF)\n#define WINDOW\n#endif\n#ifdef WINDOW\nint window() { return open_window(); }\n#endif\n"
+                       "#ifdef FAST_EXIT\nvoid leave(const Codec::Frame& f) { static_cast<const Codec::Frame&>(f).stop(); }\n#endif\n#ifdef USE_CODEC\n#include <Codec/Frame.h>\n#endif\n"
+                       "#ifdef __mips__\n#define CARD_LOCK 1\n#endif\n#ifndef CARD_LOCK\n#define CARD_LOCK 0\n#endif\nint card_open();\nint card_close();\nint card_read();\n#if CARD_LOCK\nint card() { return card_raed(); }\n#endif\n"
+                       "namespace fine { int least(int, int); int least(int, int, int); }\n#ifdef TWO_WAYS\nint two() { return fine::least(1); }\n#endif\n"
+                       "#include <atomic>\n#ifdef PLAIN_ATOMIC\natomic<int> counter;\n#endif\n"
+                       // words that a script writes
+                       + words + "#ifdef NEW_WORDS\nint fresh = WORD_FRESH;\n#endif\n"
+                       "struct State {\n#include \"members.inc\"\n};\n#ifdef NEW_MEMBER\nint member(State& s) { return s.fresh; }\n#endif\n"
+                       "#ifdef WITH_MOUNTS\nint mounts() { return listmounts(); }\n#endif\n"
+                       "#ifdef WRONG\nint own(int);\nint wrong() { return own(1, 2); }\n#endif\n");
+    b.write("p/members.inc", "int old;\n");
+    b.write("p/configure", "#!/bin/sh\nsymbol WITH_MOUNTS\n");
+    b.write("p/Makefile", "DEPEND = -DWINDOW -DFAST_EXIT -DCARD_LOCK\n");
+    b.database("p/one", {"p/a.cpp"}, "-Isys");
+    CHECK(b.run({"record", "--root", "p", "-p", "p/one", "--job", "one"}).code == 0);
+    auto o = b.run({"try", "one.rsu.json", "--root", "p", "-p", "p/one"});
+    CHECK(o.code == 1 && o.has("4 options do not compile") && o.has("  WRONG  (") && o.has("  CARD_LOCK  (") && o.has("  TWO_WAYS  (") && o.has("  PLAIN_ATOMIC  ("));
+    CHECK(o.has("  WEB_SSL  (-DWEB_SSL with -DLIB_COMPAT -DLIB_CRYPTO, ") || o.has("  WEB_SSL  (-DWEB_SSL with -DLIB_CRYPTO -DLIB_SSL, "));
+    CHECK(o.has("towupper is in <wctype.h>, and HAVE_WCTYPE_H is not set"));
+    CHECK(o.has("the build generates the names with WORD_") && o.has("State takes members from another file") && o.has("WITH_MOUNTS is set by the configure script"));
+    CHECK(o.has("WINDOW comes with one of those in a.cpp:16"));
+    CHECK(o.has("written for another platform, a compiler or a library: 2"));
+}
+
 // The build folder stands next to the project and holds its config.h.
 static void test_build_next_door()
 {
@@ -837,6 +900,17 @@ static void test_build_next_door()
     CHECK(b.run({"record", "-p", "out", "--root", "lib", "--job", "one"}).code == 0);
     auto o = b.run({"report", "one.rsu.json", "--root", "lib"});
     CHECK(o.code == 1 && o.has("LIB_EXTRA  1 branch") && !o.has("LIB_THREADS"));
+
+    // headers and sources that the build system wrote
+    Sandbox w;
+    w.write("out/config.h", "#define LEVEL 2\n");
+    w.write("out/upper.cpp", "#define UPPER\n#include \"../lib/kernel.h\"\n");
+    w.write("lib/CMakeLists.txt", "option(UPPER x)\nset(LEVEL 2 CACHE STRING x)\n");
+    w.write("lib/kernel.h", "#include \"config.h\"\n#ifndef UPPER\nint lower;\n#endif\n#if LEVEL == 3\nint three;\n#endif\n");
+    w.database("out", {"out/upper.cpp"}, "-Iout");
+    CHECK(w.run({"record", "-p", "out", "--root", "lib", "--job", "one"}).code == 0);
+    o = w.run({"try", "one.rsu.json", "--root", "lib", "-p", "out"});
+    CHECK(o.code == 0 && o.has("compiles: 2") && o.has("LEVEL  (-DLEVEL=3 in a copy of config.h:1,") && o.has("UPPER off  (-UUPPER in a copy of upper.cpp:1,"));
 }
 
 static void test_closed()
@@ -922,6 +996,17 @@ static void test_line_directive()
     auto o = b.run({"report", "one.rsu.json"});
     CHECK(o.code == 0);
     CHECK(o.has("NOT CHECKED: 1 branch after a #line directive"));
+
+    // flat.h is made of parts.h, without the comment at its top
+    Sandbox f;
+    f.write("parts.h", "// about parts\n#ifdef TRACE\nint trace;\n#else\nint quiet;\n#endif\n#include \"more.h\"\nint end;\n");
+    f.write("more.h", "#ifdef MORE\nint more;\n#endif\nint m;\n");
+    f.write("flat.h", "int flat;\n#line 1 \"parts.h\"\n#ifdef TRACE\nint trace;\n#else\nint quiet;\n#endif\n#include \"more.h\"\nint end;\n");
+    f.write("a.cpp", "#include \"flat.h\"\n#ifdef LAST\nint last;\n#endif\nint a;\n");
+    f.database("one", {"a.cpp"}, "");
+    CHECK(f.run({"record", "-p", "one", "--job", "one"}).code == 0);
+    o = f.run({"report", "one.rsu.json"});
+    CHECK(o.code == 1 && o.has("MORE  1 branch") && o.has("LAST  1 branch") && !o.has("TRACE") && !o.has("parts.h:"));
 }
 
 int main()
@@ -946,6 +1031,7 @@ int main()
     test_try_harder();
     test_not_ours();
     test_not_the_option();
+    test_wants_more();
     test_build_next_door();
     test_line_directive();
     if (failed)
