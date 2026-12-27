@@ -30,9 +30,10 @@ bool holds(const Need& n, const MacroState& s)
 namespace {
 
 struct Node {
-    enum Type { Unknown, Number, Name, IsDefined, Not, And, Or, Compare } type = Unknown;
+    enum Type { Unknown, Number, Name, IsDefined, Not, And, Or, Compare, Arithmetic } type = Unknown;
     long value = 0;
-    std::string text; // the name, or the comparison
+    std::string text; // the name, or the operator
+    std::string whole; // the expression with a space between all parts
     std::unique_ptr<Node> a, b;
 };
 using Tree = std::unique_ptr<Node>;
@@ -44,6 +45,21 @@ Tree make(Node::Type t, Tree a = nullptr, Tree b = nullptr)
     n->a = std::move(a);
     n->b = std::move(b);
     return n;
+}
+
+long compute(const std::string& op, long a, long b)
+{
+    const auto ua = static_cast<unsigned long>(a), ub = static_cast<unsigned long>(b);
+    if (op == "+") return long(ua + ub);
+    if (op == "-") return long(ua - ub);
+    if (op == "*") return long(ua * ub);
+    if (op == "/") return b > 0 ? a / b : 0;
+    if (op == "%") return b > 0 ? a % b : 0;
+    if (op == "<<") return b >= 0 && b < 63 ? long(ua << ub) : 0;
+    if (op == ">>") return b >= 0 && b < 63 ? long(ua >> ub) : 0;
+    if (op == "&") return a & b;
+    if (op == "|") return a | b;
+    return a ^ b;
 }
 
 class Parser {
@@ -97,8 +113,17 @@ private:
         return -1;
     }
 
+    Tree with_text(Tree n, size_t from) const
+    {
+        n->whole.clear();
+        for (size_t i = from; i < std::min(p_, t_.size()); ++i)
+            n->whole += (i > from ? " " : "") + t_[i];
+        return n;
+    }
+
     Tree binary(int from)
     {
+        const size_t start = p_;
         if (++depth_ > 200)
             p_ = t_.size();
         Tree left = unary();
@@ -113,7 +138,7 @@ private:
                 if (peek() == ":")
                     ++p_;
                 binary(0);
-                left = make(Node::Unknown);
+                left = with_text(make(Node::Unknown), start);
                 continue;
             }
             Tree right = binary(l + 1);
@@ -127,26 +152,13 @@ private:
             } else if (left->type == Node::Number && right->type == Node::Number) {
                 left->value = compute(op, left->value, right->value);
             } else {
-                left = make(Node::Unknown);
+                left = make(Node::Arithmetic, std::move(left), std::move(right));
+                left->text = op;
             }
+            left = with_text(std::move(left), start);
         }
         --depth_;
         return left;
-    }
-
-    static long compute(const std::string& op, long a, long b)
-    {
-        const auto ua = static_cast<unsigned long>(a), ub = static_cast<unsigned long>(b);
-        if (op == "+") return long(ua + ub);
-        if (op == "-") return long(ua - ub);
-        if (op == "*") return long(ua * ub);
-        if (op == "/") return b > 0 ? a / b : 0;
-        if (op == "%") return b > 0 ? a % b : 0;
-        if (op == "<<") return b >= 0 && b < 63 ? long(ua << ub) : 0;
-        if (op == ">>") return b >= 0 && b < 63 ? long(ua >> ub) : 0;
-        if (op == "&") return a & b;
-        if (op == "|") return a | b;
-        return a ^ b;
     }
 
     // f(...), after the name
@@ -161,6 +173,13 @@ private:
     }
 
     Tree unary()
+    {
+        const size_t start = p_;
+        Tree n = operand();
+        return n->whole.empty() ? with_text(std::move(n), start) : std::move(n); // (A) is A
+    }
+
+    Tree operand()
     {
         const std::string w = peek();
         if (w.empty())
@@ -215,9 +234,92 @@ private:
     }
 };
 
-Ways ways(const Node& n, bool want, const MacroTable& now)
+Ways no_needs() { return Ways(1); }
+Ways just(Need n) { return Ways(1, {std::move(n)}); }
+
+// The value of an expression, nullopt if a part of it is unknown.
+std::optional<long> value_of(const Node& n, const MacroTable& now)
 {
-    const Ways anything = {{}};
+    if (n.type == Node::Unknown)
+        return std::nullopt;
+    if (n.type == Node::Number)
+        return n.value;
+    if (n.type == Node::Name || n.type == Node::IsDefined) {
+        const MacroState s = now(n.text);
+        if (n.type == Node::IsDefined)
+            return s.defined;
+        return s.defined ? s.number : 0;
+    }
+    const std::optional<long> a = value_of(*n.a, now), b = n.b ? value_of(*n.b, now) : 0;
+    if (!a || !b)
+        return std::nullopt;
+    if (n.type == Node::Not) return !*a;
+    if (n.type == Node::And) return *a && *b;
+    if (n.type == Node::Or) return *a || *b;
+    if (n.type == Node::Arithmetic) return compute(n.text, *a, *b);
+    if (n.text == "==") return *a == *b;
+    if (n.text == "!=") return *a != *b;
+    if (n.text == "<") return *a < *b;
+    if (n.text == "<=") return *a <= *b;
+    if (n.text == ">") return *a > *b;
+    return *a >= *b;
+}
+
+void collect(const Node& n, std::vector<std::string>& names, std::vector<long>& numbers)
+{
+    if (n.type == Node::Name && std::find(names.begin(), names.end(), n.text) == names.end())
+        names.push_back(n.text);
+    if (n.type == Node::Number && std::find(numbers.begin(), numbers.end(), n.value) == numbers.end())
+        numbers.push_back(n.value);
+    if (n.a)
+        collect(*n.a, names, numbers);
+    if (n.b)
+        collect(*n.b, names, numbers);
+}
+
+// (ALIGN & (ALIGN - 1)) != 0 or SIZE * 10 > 10000: one macro moves, the others
+// keep their values. The numbers in the expression say what to try.
+Ways guess(const Node& n, bool want, const MacroTable& now)
+{
+    std::vector<std::string> names;
+    std::vector<long> numbers;
+    collect(n, names, numbers);
+    if (names.empty() || names.size() > 3 || numbers.size() > 4)
+        return {{}};
+    if (const auto v = value_of(n, now); v && (*v != 0) == want) {
+        const MacroState s = now(names[0]);
+        return s.defined && s.number ? just({names[0], Need::Eq, *s.number}) : no_needs();
+    }
+    for (auto& name : names)
+        if (const MacroState s = now(name); names.size() > 1 && s.defined && s.number)
+            numbers.push_back(*s.number);
+    std::vector<long> tries = {1, 0, 2, 3};
+    for (long a : numbers) {
+        for (const char* op : {"+", "-", "*", "/", "<<"})
+            for (long b : numbers)
+                for (long d : {0l, 1l, -1l})
+                    tries.push_back(compute("+", compute(op, a, b), d));
+        for (long d : {0l, 1l, -1l})
+            tries.push_back(compute("+", a, d));
+        tries.push_back(compute("<<", 1, a));
+    }
+    tries.push_back(-1);
+    std::stable_sort(tries.begin() + 4, tries.end(), [](long a, long b) { return (a < 0) != (b < 0) ? a >= 0 : a >= 0 ? a < b : a > b; });
+    Ways out;
+    for (auto& name : names)
+        for (long t : tries) {
+            const auto v = value_of(n, [&](const std::string& m) { return m == name ? MacroState{true, t} : now(m); });
+            if (v && (*v != 0) == want) {
+                out.push_back({Need{name, Need::Eq, t}});
+                break;
+            }
+        }
+    return out.empty() ? no_needs() : out;
+}
+
+Ways ways(const Node& n, bool want, const MacroTable& now, bool unclear)
+{
+    const Ways anything = unclear ? just({n.whole, Need::Unclear, want}) : no_needs();
     auto one = [](const std::string& name, Need::Op op, long v = 0) { return Ways{{Need{name, op, v}}}; };
     auto either = [](Ways a, const Ways& b) {
         for (auto& w : b)
@@ -227,12 +329,13 @@ Ways ways(const Node& n, bool want, const MacroTable& now)
     };
     switch (n.type) {
     case Node::Unknown: return anything;
-    case Node::Number: return (n.value != 0) == want ? anything : Ways{};
+    case Node::Number: return (n.value != 0) == want ? Ways{{}} : Ways{};
     case Node::Name: return one(n.text, want ? Need::True : Need::False);
     case Node::IsDefined: return one(n.text, want ? Need::Defined : Need::Undefined);
-    case Node::Not: return ways(*n.a, !want, now);
-    case Node::And: return want ? both(ways(*n.a, true, now), ways(*n.b, true, now)) : either(ways(*n.a, false, now), ways(*n.b, false, now));
-    case Node::Or: return want ? either(ways(*n.a, true, now), ways(*n.b, true, now)) : both(ways(*n.a, false, now), ways(*n.b, false, now));
+    case Node::Not: return ways(*n.a, !want, now, unclear);
+    case Node::And: return want ? both(ways(*n.a, true, now, unclear), ways(*n.b, true, now, unclear)) : either(ways(*n.a, false, now, unclear), ways(*n.b, false, now, unclear));
+    case Node::Or: return want ? either(ways(*n.a, true, now, unclear), ways(*n.b, true, now, unclear)) : both(ways(*n.a, false, now, unclear), ways(*n.b, false, now, unclear));
+    case Node::Arithmetic: return now ? guess(n, want, now) : anything;
     case Node::Compare: break;
     }
     static const char* const text[] = {"==", "!=", "<", "<=", ">", ">="};
@@ -250,8 +353,10 @@ Ways ways(const Node& n, bool want, const MacroTable& now)
         k = opposite[k];
     if (a->type == Node::Name && b->type == Node::Number)
         return one(a->text, op[k], b->value);
-    if (a->type != Node::Name || b->type != Node::Name || !now)
+    if (!now)
         return anything;
+    if (a->type != Node::Name || b->type != Node::Name)
+        return guess(n, want, now);
     Ways out; // LEVEL == LEVEL_HIGH: either of them can move
     for (const int kind : {k, mirrored[k]}) {
         if (const MacroState other = now(b->text); !other.defined || other.number) {
@@ -269,18 +374,28 @@ Ways ways(const Node& n, bool want, const MacroTable& now)
 
 Ways solve(const std::string& cond, bool want, const MacroTable& now)
 {
-    return ways(*Parser(cond).parse(), want, now);
+    return ways(*Parser(cond).parse(), want, now, false);
 }
 
-Ways solve(const Branch& b, bool want, const MacroTable& now)
+static Ways solve(const Branch& b, bool want, const MacroTable& now, bool unclear)
 {
     const bool def = b.kind == "ifdef" || b.kind == "elifdef";
     if (!def && b.kind != "ifndef" && b.kind != "elifndef")
-        return solve(b.cond, want, now);
+        return ways(*Parser(b.cond).parse(), want, now, unclear);
     const auto ids = identifiers(b.cond);
     if (ids.empty())
         return {{}};
     return {{Need{ids[0], def == want ? Need::Defined : Need::Undefined, 0}}};
+}
+
+Ways solve(const Branch& b, bool want, const MacroTable& now)
+{
+    return solve(b, want, now, false);
+}
+
+Ways solve_unclear(const Branch& b, bool want)
+{
+    return solve(b, want, {}, true);
 }
 
 Ways both(const Ways& a, const Ways& b)
@@ -305,6 +420,11 @@ bool settle(const std::vector<Need>& needs, Settings& out)
     for (auto& n : needs)
         by_name[n.name].push_back(n);
     for (auto& [name, list] : by_name) {
+        if (list[0].op == Need::Unclear) {
+            if (std::any_of(list.begin(), list.end(), [&](const Need& n) { return n.value != list[0].value; }))
+                return false;
+            continue;
+        }
         const bool must = std::any_of(list.begin(), list.end(), [](const Need& n) { return n.op == Need::Defined; });
         std::vector<std::optional<long>> tries;
         if (!must)

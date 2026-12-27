@@ -100,6 +100,19 @@ bool inside(const Finding& g, const CompilerError& e)
     return std::any_of(g.places.begin(), g.places.end(), [&](const Place& p) { return p.file == e.file && p.line < e.line && e.line <= p.end; });
 }
 
+// GCC places an error from a macro at its definition, Clang at its use. If the
+// option's own code holds the definition, that is the place.
+void blame(const Finding& g, CompilerError& e)
+{
+    if (inside(g, e))
+        return;
+    for (auto& [file, line] : e.macros)
+        if (CompilerError at{file, line, e.text, e.earlier, e.value, {}}; inside(g, at)) {
+            e = at;
+            return;
+        }
+}
+
 // The compiler is stopped at the limit, and the answer is nullopt.
 std::optional<Errors> compile(const Command& c, const Flags& flags, const std::string& root, bool strict, const Limit& limit)
 {
@@ -156,14 +169,17 @@ std::optional<Errors> compile(const Command& c, const Flags& flags, const std::s
                 if (parse_error(l.replace(n, 8, ": error: "), e) && out.back().earlier.empty())
                     out.back().earlier = place(e.file);
             out.back().value |= l.rfind("<command line>:", 0) == 0; // clang: expanded from macro
+            if (l.find("expanded from macro", n) != l.npos)
+                if (parse_error(l.replace(l.find(": note: "), 8, ": error: "), e))
+                    out.back().macros.emplace_back(place(e.file), e.line);
         } else if (const char* p = "<command-line>: error: "; l.rfind(p, 0) == 0) {
-            out.push_back({"<command-line>", 0, l.substr(std::string_view(p).size()), {}, true});
+            out.push_back({"<command-line>", 0, l.substr(std::string_view(p).size()), {}, true, {}});
         } else if (first.empty() && l.find("error") != l.npos) {
             first = l;
         }
     }
     if (out.empty())
-        out.push_back({c.file, 0, first.empty() ? "the compiler failed without a message" : first, {}, false});
+        out.push_back({c.file, 0, first.empty() ? "the compiler failed without a message" : first, {}, false, {}});
     return out;
 }
 
@@ -346,6 +362,11 @@ private:
                 from_project_.insert(n);
         }
 
+        shut_.clear();
+        for (const Place& p : g_.places)
+            if (std::none_of(chosen_.begin(), chosen_.end(), [&](size_t i) { return f_.near(i, p) == 2; }))
+                shut_.insert(&scan(p));
+
         std::set<std::string> done;
         auto go = [&](const Settings& s) {
             const Flags flags = to_flags(s);
@@ -382,7 +403,9 @@ private:
             go(all);
         }
         if (entered_.empty()) {
+            insist_ = true;
             collect(true);
+            insist_ = false;
             for (auto& [p, s] : todo)
                 if (entered_.empty())
                     go(s);
@@ -426,6 +449,8 @@ private:
     std::unique_ptr<Mirror> mirror_;
     std::set<const Place*> entered_;
     std::set<const Place*> settled_; // entered by an earlier attempt
+    std::set<const Scan*> shut_; // with a place that these commands do not get near
+    bool insist_ = false; // options around the branch are set even if they seem to be right
     bool loose_ = false; // any line of a source file may be changed
 
     const Scan& scan(const Place& p) const { return f_.a.project.sources.at(p.file); }
@@ -487,14 +512,32 @@ private:
     bool another()
     {
         const Place& p = g_.places[0];
-        for (const int close : {2, 1, 0})
-            for (size_t i = 0; i < f_.commands.size(); ++i)
-                if (std::find(f_.reads[i].begin(), f_.reads[i].end(), p.file) != f_.reads[i].end() && f_.near(i, p) == close
-                    && !used_.count(i) && f_.usable(i)) {
-                    chosen_ = {i};
-                    used_.insert(i);
-                    return true;
-                }
+        // #if X && defined(__float_version__): some commands may bring the second
+        // one, which none did so far
+        const Scan& s = scan(p);
+        std::set<std::string> asked;
+        for (int b = int(p.branch); b >= 0; b = s.branches[size_t(b)].parent)
+            for (auto& w : identifiers(s.branches[size_t(b)].cond))
+                asked.insert(w);
+        for (size_t i : used_)
+            for (auto& [n, body] : f_.base(i).bodies)
+                asked.erase(n);
+        auto brings = [&](size_t i) {
+            return std::any_of(f_.commands[i].args.begin(), f_.commands[i].args.end(), [&](const std::string& a) {
+                return a.rfind("-D", 0) == 0 && asked.count(a.substr(2, a.find('=') == a.npos ? a.npos : a.find('=') - 2));
+            });
+        };
+        std::vector<std::pair<int, size_t>> order; // best first
+        for (size_t i = 0; i < f_.commands.size(); ++i)
+            if (std::find(f_.reads[i].begin(), f_.reads[i].end(), p.file) != f_.reads[i].end() && !used_.count(i))
+                order.emplace_back(-f_.near(i, p) - (brings(i) ? 3 : 0), i);
+        std::sort(order.begin(), order.end());
+        for (auto& [rank, i] : order)
+            if (f_.usable(i)) {
+                chosen_ = {i};
+                used_.insert(i);
+                return true;
+            }
         return false;
     }
 
@@ -536,7 +579,7 @@ private:
                     continue;
                 change.insert(n.name);
                 const Kind k = f_.a.project.macro_kind(n.name, f_.a.origins, false);
-                possible &= mine || !(k == Kind::Docs || f_.a.project.fixed(n.name, f_.a.origins));
+                possible &= mine || !(k == Kind::Docs || f_.a.project.fixed(n.name, f_.a.origins) || (n.op >= Need::Eq && f_.a.project.numbered(n.name)));
             }
             std::vector<Need> needs;
             for (const Need& n : way)
@@ -570,6 +613,18 @@ private:
         });
     }
 
+    // Some job enters this branch, but not these commands, or not any more when
+    // the option is on. Would an option do it?
+    bool opened_by_option(const Scan& s, const Branch& b, const MacroTable& now) const
+    {
+        if (!shut_.count(&s) && !insist_)
+            return false;
+        const Ways w = solve(b, true, now);
+        return std::any_of(w.begin(), w.end(), [&](auto& way) {
+            return std::all_of(way.begin(), way.end(), [&](const Need& n) { return (holds(n, now(n.name)) && !insist_) || f_.a.project.macro_kind(n.name, f_.a.origins, false) == Kind::Option; });
+        });
+    }
+
     // The needs of a branch and of the branches around it. An entered one can
     // close again when a macro in its own condition changes.
     Ways path(const Scan& s, int branch, int depth)
@@ -578,7 +633,7 @@ private:
         Ways w = {{}};
         for (int i = branch; i >= 0; i = s.branches[size_t(i)].parent) {
             const Branch& b = s.branches[size_t(i)];
-            if (i != branch && (header_guard(s, b) || (b.entered && !concerns(s, b, w))))
+            if (i != branch && (header_guard(s, b) || (b.entered && !concerns(s, b, w) && !opened_by_option(s, b, now))))
                 continue;
             for (const Branch& x : s.branches) {
                 if (x.chain != b.chain || x.line > b.line || x.kind == "else")
@@ -734,13 +789,13 @@ private:
             for (auto& e : l.errors)
                 if (limit.most && inside(g_, e))
                     now.counted.emplace(e.line, e.text);
-            const auto errors = quiet ? Errors() : ask(i, flags, copy, now);
+            auto errors = quiet ? Errors() : ask(i, flags, copy, now);
             if (!errors) {
                 l.useless = true;
                 return l;
             }
-            for (auto& e : *errors)
-                if ((here || inside(g_, e) || asks_for_file(e.text) || hash_error(e.text)) && !l.has(e)) {
+            for (CompilerError& e : *errors)
+                if (blame(g_, e); (here || inside(g_, e) || asks_for_file(e.text) || hash_error(e.text)) && !l.has(e)) {
                     l.inside += inside(g_, e);
                     l.refusals += hash_error(e.text);
                     l.errors.push_back(e);
@@ -1100,7 +1155,7 @@ private:
             if (const std::string w = m.names.empty() ? unknown_call(e) : std::string(); !w.empty())
                 m.names = {w};
             if (uses_value(s, e) || e.text.find("static assertion failed") != e.text.npos || e.text.find("static_assert failed") != e.text.npos
-                || (!m.names.empty() && caught(m.names[0], e)) || compiler_word(e.text) || wants_flag(e.text) || instead_of_option(m.names.empty() ? word_before(e.text) : m.names[0]))
+                || (!m.names.empty() && caught(m.names[0], e)) || compiler_word(e.text) || wants_flag(e.text) || operator_name(e) || instead_of_option(m.names.empty() ? word_before(e.text) : m.names[0]))
                 now = State::Refused;
             else if (microsoft_line(e))
                 now = State::Foreign;
@@ -1118,6 +1173,8 @@ private:
                 } else if (now == State::Unnamed && f_.a.project.configured(m.names[0]) && !f_.a.origins.count(m.names[0])) {
                     now = State::Refused;
                     hint_ = m.names[0] + " is set by the configure script";
+                } else if (now == State::Unnamed && user_supplied(m.names[0])) {
+                    now = State::Refused;
                 }
             }
             else if (!m.names.empty() && taken_from_outside(m.names[0], e))
@@ -1147,6 +1204,24 @@ private:
             if ((small && o.ends_with("_" + name)) || o.find("_HAS_") != o.npos) {
                 hint_ = o + " says that " + name + " exists";
                 return true;
+            }
+        return false;
+    }
+
+    // USE_USER_MALLOC and user_malloc, CUSTOM_LOCKS and take_custom_lock
+    bool user_supplied(const std::string& name)
+    {
+        std::string n = name;
+        std::transform(n.begin(), n.end(), n.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+        for (const char* w : {"user", "custom", "external"})
+            for (auto& o : option_names()) {
+                std::string l = o;
+                std::transform(l.begin(), l.end(), l.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+                const size_t at = l.find(w), after = at + std::string_view(w).size();
+                if (at != l.npos && (at == 0 || l[at - 1] == '_') && (after == l.size() || l[after] == '_' || l[after] == 's') && n.find(w) != n.npos) {
+                    hint_ = name + " is for you to supply, " + o + " says so";
+                    return true;
+                }
             }
         return false;
     }
@@ -1262,6 +1337,24 @@ private:
     {
         return error.find("use '-f") != error.npos || error.find("with '-fno-") != error.npos || error.find("exceptions disabled") != error.npos
             || error.find("requires -f") != error.npos;
+    }
+
+    // void and(int a, int b): a function with the name of an operator, for
+    // people who switch those names off
+    bool operator_name(const CompilerError& e)
+    {
+        auto it = f_.a.project.sources.find(e.file);
+        if (e.text.rfind("expected", 0) != 0 || it == f_.a.project.sources.end() || e.line < 1 || size_t(e.line) > it->second.lines.size())
+            return false;
+        const std::string& l = it->second.lines[size_t(e.line) - 1];
+        const auto ids = identifiers(l);
+        static const std::set<std::string> words = {"and", "and_eq", "bitand", "bitor", "compl", "not", "not_eq", "or", "or_eq", "xor", "xor_eq"};
+        for (size_t k = 1; k < ids.size(); ++k)
+            if (words.count(ids[k]) && !words.count(ids[k - 1]) && (ids[k - 1] == "void" || ids[k - 1] == "int" || ids[k - 1] == "bool" || ids[k - 1] == "auto")) {
+                hint_ = "wants -fno-operator-names, see " + e.file + ":" + std::to_string(e.line);
+                return true;
+            }
+        return false;
     }
 
     static std::string word_before(const std::string& error)
@@ -1647,6 +1740,7 @@ private:
         std::set<std::string> files; // where those are
         std::set<Site> sites;
         std::set<size_t> errors; // that it would take away, by index
+        bool member = false; // it guards a member of one of our own types
     };
 
     // Options that are on and share a chain with this one: #if A, #elif B. The
@@ -1684,6 +1778,7 @@ private:
         std::string about, home;
         std::optional<Site> site;
         std::optional<size_t> error;
+        bool member = false;
         auto offer = [&](const std::vector<Settings>& list, int rank) {
             for (const Settings& c : list) {
                 bool clash = false;
@@ -1700,7 +1795,7 @@ private:
                 if (done.count(key))
                     continue;
                 const int r = rank * 8 + int(std::min<size_t>(news.size(), 7));
-                auto [it, fresh] = found.try_emplace(key, Candidate{r, news, {}, {}, {}, {}});
+                auto [it, fresh] = found.try_emplace(key, Candidate{r, news, {}, {}, {}, {}, false});
                 it->second.rank = std::min(it->second.rank, r);
                 it->second.names.insert(about);
                 if (!home.empty())
@@ -1709,6 +1804,7 @@ private:
                     it->second.sites.insert(*site);
                 if (error)
                     it->second.errors.insert(*error);
+                it->second.member |= member;
             }
         };
         auto add = [&](const Site& at, int rank) {
@@ -1764,10 +1860,12 @@ private:
                     if (++looked > 200)
                         break;
                     home = d.file;
+                    member = homes.count(d.file) != 0;
                     add(d, (i == 0 ? 0 : 1) + (k < sure ? 0 : 3) + (homes.empty() || homes.count(d.file) ? 0 : 4));
                     if (d.file != e.file && looked <= 40 && m.owner.empty())
                         for (const Site& x : names_.includes(d.file))
                             add(x, 4);
+                    member = false;
                 }
             }
         }
@@ -1791,7 +1889,7 @@ private:
     // the candidate asks for it somewhere else.
     bool on_the_way(const Candidate& c, const CompilerError& e) const
     {
-        if (c.files.count(e.file))
+        if (c.member || c.files.count(e.file))
             return true;
         for (auto& f : c.files) // the very file with the definition
             if (e.text.find(fs::path(f).filename().string()) != e.text.npos)
@@ -1844,7 +1942,7 @@ bool parse_error(const std::string& l, CompilerError& e)
     const std::string n = l.substr(line + 1, col - line - 1);
     if (n.empty() || n.size() > 9 || !std::all_of(n.begin(), n.end(), [](unsigned char c) { return std::isdigit(c); }))
         return false;
-    e = {l.substr(0, line), std::stoi(n), l.substr(at + skip), {}, false};
+    e = {l.substr(0, line), std::stoi(n), l.substr(at + skip), {}, false, {}};
     return true;
 }
 

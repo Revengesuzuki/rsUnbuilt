@@ -45,10 +45,10 @@ bool platform_name(const std::string& m)
     if (starts(m, "__") || (m.size() > 1 && m[0] == '_' && std::isupper(static_cast<unsigned char>(m[1]))))
         return true;
     static const std::set<std::string> names = {
-        "aix", "amiga", "amigaos", "android", "applec", "atarist", "beos", "bsd", "bsdi", "c_plusplus", "cplusplus", "cygwin", "darwin", "djgpp", "dos", "emscripten",
+        "aix", "amiga", "amigaos", "android", "applec", "atarist", "beos", "bsd", "bsdi", "c_plusplus", "cbmc", "cplusplus", "cygwin", "darwin", "djgpp", "dos", "dos32", "dos32x", "emscripten",
         "freebsd", "haiku", "hpux", "i386", "linux", "lint", "macintosh", "macos", "macosx", "mingw", "mingw32", "mips", "msdos",
         "msvc", "netbsd", "next", "openbsd", "os2", "os400", "osx", "qnx", "rc_invoked", "riscos", "sgi", "solaris", "sparc", "sun",
-        "sunos", "sunos4", "sunos5", "svr4", "swig", "symbian", "ultrix", "under_ce", "unicode", "unix", "vax", "vms", "vxworks", "watcom", "win16", "win32", "win64", "wince",
+        "sunos", "sunos4", "sunos5", "svr4", "swig", "symbian", "sys16bit", "ultrix", "under_ce", "unicode", "unix", "vax", "vms", "vxworks", "watcom", "win16", "win32", "win64", "wince",
         "windows", "winrt"};
     std::string l = lower(m);
     if (names.count(l) || l == "_cplusplus_" || starts(m, "TARGET_OS_") || starts(m, "TARGET_CPU_") || starts(m, "WINAPI_"))
@@ -56,9 +56,10 @@ bool platform_name(const std::string& m)
     // AIX_CC, PROJECT_UNIX_OPENBSD, SENDFILE_IS_MACOSX: the platform is the first or last word
     static const std::set<std::string> words = {
         "aarch64", "arm", "arm64", "armv7", "armv8", "loongarch", "loongarch64", "mips", "mips64", "neon", "power8", "power9", "powerpc", "ppc", "ppc32", "ppc64",
-        "riscv", "riscv32", "riscv64", "s390", "s390x", "sparc", "sparc64", "altivec", "lasx", "lsx", "rvv", "sve", "sve2", "vsx", "esp32", "esp8266", "espidf", "stm32",
-        "aix", "android", "bsd", "cygwin", "darwin", "emscripten", "freebsd", "haiku", "hpux", "icc", "linux", "macos", "macosx",
-        "freertos", "mingw", "msvc", "netbsd", "nuttx", "openbsd", "osx", "qnx", "solaris", "threadx", "vxworks", "wasm", "watcom", "win32", "win64", "winapi", "wince", "windows", "zephyr"};
+        "riscv", "riscv32", "riscv64", "s390", "s390x", "sparc", "sparc64", "altivec", "lasx", "lsx", "rvv", "sve", "sve2", "vsx", "esp32", "esp8266", "espidf", "stm32", "nrf51", "nrf52", "nrf53", "nrf91",
+        "3ds", "dreamcast", "gamecube", "ps2", "ps3", "ps4", "ps5", "psp", "psp2", "vita", "wii", "wiiu", "xbox",
+        "aix", "android", "bsd", "cygwin", "darwin", "djgpp", "dos", "dos32", "dos32x", "emscripten", "freebsd", "haiku", "hpux", "icc", "linux", "macos", "macosx",
+        "freertos", "mingw", "msdos", "msvc", "netbsd", "nuttx", "openbsd", "osx", "qnx", "solaris", "threadx", "vxworks", "wasm", "watcom", "win32", "win64", "winapi", "wince", "windows", "zephyr"};
     if (words.count(l.substr(0, l.find('_'))) || words.count(l.substr(l.rfind('_') + 1)))
         return true;
     // FOO_DLL_IMPORT, BUILD_DLL, USE_WIN32_IDN
@@ -137,6 +138,17 @@ bool compares(const std::string& cond)
             continue;
         }
         if (c == '<' || c == '>' || (c == '=' && n == '='))
+            return true;
+    }
+    return false;
+}
+
+// Is some use of the name in this condition followed by a parenthesis?
+bool called(const std::string& cond, const std::string& name)
+{
+    for (size_t at = cond.find(name); at != cond.npos; at = cond.find(name, at + name.size())) {
+        const size_t e = cond.find_first_not_of(' ', at + name.size());
+        if ((at == 0 || !is_word(cond[at - 1])) && e != cond.npos && cond[e] == '(')
             return true;
     }
     return false;
@@ -341,8 +353,11 @@ void Project::load(const std::string& root)
         if (source) {
             Scan s = scan_source(text);
             for (const Branch& b : s.branches)
-                for (auto& w : identifiers(b.cond))
+                for (auto& w : identifiers(b.cond)) {
                     tested_.insert(w);
+                    if (called(b.cond, w))
+                        called_.insert(w);
+                }
             hashes[rel] = source_hash(text);
             sources.emplace(rel, std::move(s));
         }
@@ -458,6 +473,22 @@ std::string Project::declared(const std::string& m) const
     return {};
 }
 
+// IS_ENABLED in #if IS_ENABLED(MY_TRACE), where MY_TRACE has a default
+bool Project::wraps_option(const std::string& cond, const std::string& name) const
+{
+    if (!called_.count(name))
+        return false;
+    for (size_t at = cond.find(name); at != cond.npos; at = cond.find(name, at + name.size())) {
+        const size_t b = cond.find_first_not_of(' ', at + name.size());
+        if (b == cond.npos || cond[b] != '(')
+            continue;
+        const auto ids = identifiers(std::string_view(cond).substr(b, cond.find(')', b) - b));
+        if (ids.size() == 1 && !declared(ids[0]).empty())
+            return true;
+    }
+    return false;
+}
+
 bool Project::names_platforms(const std::string& prefix) const
 {
     for (auto x = tested_.lower_bound(prefix); x != tested_.end() && x->rfind(prefix, 0) == 0; ++x)
@@ -483,6 +514,8 @@ Kind Project::macro_kind(const std::string& m, const std::map<std::string, int>&
     // FOO_TAKES_2ARGS is often handed on as PROJECT_FOO_TAKES_2ARGS
     if (results_.count(m) || (offered_.count(m) && results_.count(m.substr(m.find('_') + 1))))
         return Kind::Probe;
+    if (called_.count(m)) // it takes arguments, that is no switch
+        return Kind::Derived;
     if (offered_.count(m) && !probe_name(m))
         return Kind::Option;
     if (probe_name(m) || configured_.count(m))
@@ -506,6 +539,19 @@ Kind Project::macro_kind(const std::string& m, const std::map<std::string, int>&
             if ((x->second & FromOutside) && !fixed_.count(x->first) && !defaults_.count(x->first))
                 return Kind::External;
     return Kind::Option;
+}
+
+bool Project::numbered(const std::string& m) const
+{
+    const auto by = made_by_.find(m);
+    if (!fixed_.count(m) || by == made_by_.end())
+        return false;
+    if (std::any_of(by->second.begin(), by->second.end(), platform_name))
+        return true;
+    for (size_t u = m.rfind('_'); u != m.npos && u > 0; u = m.rfind('_', u - 1))
+        if (by->second.count("") && tested_.count(m.substr(0, u)))
+            return true;
+    return false;
 }
 
 bool Project::fixed(const std::string& m, const std::map<std::string, int>& origins, int depth) const
@@ -571,15 +617,9 @@ Project::Verdict Project::another_way(const Branch& b, const std::vector<const B
 {
     Ways ways = {{}};
     for (const Branch* t : tests)
-        ways = both(ways, solve(*t, b.kind != "else"));
+        ways = both(ways, solve_unclear(*t, b.kind != "else"));
     if (ways.size() >= most_ways)
         return otherwise;
-    // !defined(X) && GCC_AT_LEAST(6, 1): the solver knows nothing about the second part
-    if (std::none_of(ways.begin(), ways.end(), [](auto& way) { return way.empty(); }))
-        for (const Branch* t : tests)
-            for (auto& w : identifiers(t->cond))
-                if (std::none_of(ways.begin(), ways.end(), [&](auto& way) { return std::any_of(way.begin(), way.end(), [&](const Need& n) { return n.name == w; }); }))
-                    return otherwise;
     // Records do not hold values, so MY_ON_LINUX can be a macro with a 0 in it.
     auto is_so = [&](const Need& n) {
         const auto o = origins.find(n.name);
@@ -588,6 +628,7 @@ Project::Verdict Project::another_way(const Branch& b, const std::vector<const B
         case Need::Undefined: return o == origins.end();
         case Need::True: return o != origins.end() && ((o->second & ~FromProject) || on.count(n.name));
         case Need::False: return o == origins.end() || off.count(n.name) != 0;
+        case Need::Unclear: return (n.value ? on : off).count(n.name) != 0; // AT_LEAST(9), another branch says so
         default: return false;
         }
     };
@@ -598,6 +639,11 @@ Project::Verdict Project::another_way(const Branch& b, const std::vector<const B
         bool possible = true, pure = true, mine = false;
         for (const Need& n : way) {
             const bool less = n.op == Need::Undefined || n.op == Need::False;
+            if (n.op == Need::Unclear) { // defined(AT_LEAST) && AT_LEAST(9) is believed, somebody did think of it
+                possible &= is_so(n) || (!(n.value ? off : on).count(n.name) && std::any_of(way.begin(), way.end(), [&](const Need& d) { return d.op == Need::Defined && is_so(d) && starts(n.name, (d.name + " (").c_str()); }));
+                pure = false;
+                continue;
+            }
             if (macro_kind(n.name, origins, n.op >= Need::Eq) != Kind::Option) {
                 possible &= is_so(n);
                 pure = false;
@@ -665,6 +711,8 @@ Project::Verdict Project::judge(const Scan& s, size_t index, const std::map<std:
     static const Kind order[] = {Kind::Constant, Kind::Docs, Kind::Platform, Kind::Probe, Kind::External, Kind::Derived, Kind::Option};
     for (const Branch* t : tests)
         for (auto& w : identifiers(t->cond)) {
+            if (wraps_option(t->cond, w))
+                continue;
             Kind k = macro_kind(w, origins, compares(t->cond));
             int rank = int(std::find(std::begin(order), std::end(order), k) - std::begin(order));
             if (worst < 0 || rank < worst)
@@ -715,6 +763,17 @@ void learn_states(const Scan& s, std::set<std::string>& on, std::set<std::string
     for (const Branch& b : s.branches) {
         if (!b.entered)
             continue;
+        // AT_LEAST(9): no value is known, but what this arm needs is so
+        for (const Branch& x : s.branches) {
+            if (x.chain != b.chain || x.line > b.line || x.kind == "else" || x.cond.find('(') == x.cond.npos)
+                continue;
+            const Ways ways = solve_unclear(x, x.line == b.line);
+            if (ways.empty() || ways.size() >= most_ways)
+                continue;
+            for (const Need& n : ways[0])
+                if (n.op == Need::Unclear && std::all_of(ways.begin(), ways.end(), [&](auto& way) { return std::find(way.begin(), way.end(), n) != way.end(); }))
+                    (n.value ? on : off).insert(n.name);
+        }
         if (b.kind == "else") {
             const Branch* only = nullptr;
             int arms = 0;

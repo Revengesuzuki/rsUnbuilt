@@ -34,7 +34,7 @@ Missing missing_names(const std::string& error)
         b = e + 1;
     }
     auto says = [&](const char* p) { return t.find(p) != t.npos; };
-    if (says("in the global namespace")) { // clang: no type named 'string' in the global namespace
+    if (says("in the global namespace") || says("no type named") || says("no template named")) { // clang: no type named 'string' in the global namespace
         if (!quoted.empty())
             m.names = {quoted.front()};
     } else if (says("no member named")) {
@@ -42,7 +42,7 @@ Missing missing_names(const std::string& error)
         if (quoted.size() > 1) {
             const bool gcc = says("has no member named");
             m.names = {gcc ? quoted.back() : quoted.front()};
-            m.owner = gcc ? quoted[quoted.size() - 2] : quoted[1];
+            m.owner = gcc ? quoted[quoted.size() - 2] : says("in namespace") ? std::string() : quoted[1];
         }
     } else if (says("undeclared") || says("unknown type name") || says("not declared") || says("not been declared") || says("does not name a type") || says("is not a member of")
                || says("implicit declaration") || says("incomplete type") || says("undefined type") || says("incomplete definition of type") || says("must use") || says("incomplete typedef") || says("incomplete element type")) {
@@ -89,6 +89,9 @@ namespace {
 // _wopen, __int64: only a compiler or its library may use these
 bool reserved(const std::string& n) { return !n.empty() && n[0] == '_'; }
 
+// __m128i, _mm256_set1_epi8, whatever a cast in the project looks like
+bool vector_type(const std::string& n) { return n.rfind("_mm", 0) == 0 || (n.rfind("__m", 0) == 0 && n.size() > 4 && std::isdigit(static_cast<unsigned char>(n[3]))); }
+
 // Nobody calls something of their own HINSTANCE. BYTE or HANDLE could be. The
 // last line has types of shader languages.
 bool well_known(const std::string& n)
@@ -98,14 +101,15 @@ bool well_known(const std::string& n)
         "LPARAM", "LPCSTR", "LPCTSTR", "LPCVOID", "LPCWSTR", "LPDWORD", "LPOVERLAPPED", "LPSTR", "LPTSTR", "LPVOID", "LPWSTR", "LRESULT", "SECURITY_ATTRIBUTES",
         "SYSTEMTIME", "ULARGE_INTEGER", "WINAPI", "WPARAM", "WSADATA",
         "GetLastError", "OutputDebugString", "OutputDebugStringA", "OutputDebugStringW", "QueryPerformanceCounter", "QueryPerformanceFrequency",
+        "WSACleanup", "WSAGetLastError", "WSAStartup", "closesocket", "ioctlsocket",
         "errno_t", "rsize_t", // the optional part of C11
         "ConstantBuffer", "RWStructuredBuffer", "StructuredBuffer", "cbuffer", "float2", "float3", "float4", "float4x4", "sampler2D"};
     return all.count(n) != 0;
 }
 
 // depth: parentheses that are open at the start of the line
-// below: the next line
-bool looks_like_definition(const std::string& l, size_t at, std::string_view name, int depth, std::string_view below)
+// above, below: the lines around it
+bool looks_like_definition(const std::string& l, size_t at, std::string_view name, int depth, std::string_view above, std::string_view below)
 {
     std::string_view rest;
     if (std::string_view d = directive(l, &rest); !d.empty())
@@ -116,6 +120,11 @@ bool looks_like_definition(const std::string& l, size_t at, std::string_view nam
     while (e < l.size() && std::isspace(static_cast<unsigned char>(l[e])))
         ++e;
     const char next = e < l.size() ? l[e] : '\0';
+    if (at == 0 && next == '(' && depth == 0) { // static int, and the name of the function in the next line
+        while (!above.empty() && std::isspace(static_cast<unsigned char>(above.back())))
+            above.remove_suffix(1);
+        return !above.empty() && is_word(above[0]) && (is_word(above.back()) || above.back() == '*') && above != "else" && above != "do";
+    }
     if (b == 0) // a list of enum constants, but not the type in the line above a function's name
         return depth == 0 && (next == ',' || next == '=' || next == '}' || (next == '\0' && (at > 0 || below.empty() || !is_word(below[0]))));
     const char prev = l[b - 1];
@@ -189,7 +198,7 @@ void Names::read_all()
                     Found& found = part[name];
                     found.elsewhere |= b >= 0 && foreign[size_t(b)];
                     const int line = int(i) + 1;
-                    if ((found.lines.empty() || found.lines.back().second != line) && looks_like_definition(l, at, name, depth, i + 1 < s.lines.size() ? std::string_view(s.lines[i + 1]) : std::string_view()))
+                    if ((found.lines.empty() || found.lines.back().second != line) && looks_like_definition(l, at, name, depth, i > 0 ? std::string_view(s.lines[i - 1]) : std::string_view(), i + 1 < s.lines.size() ? std::string_view(s.lines[i + 1]) : std::string_view()))
                         found.lines.push_back({int(k), line});
                 }
                 at = e;
@@ -241,6 +250,8 @@ const Names::Entry& Names::look_up(const std::string& name)
             e.definitions.push_back({*files_[size_t(file)].first, line});
         elsewhere = x->second.elsewhere;
     }
+    if (vector_type(name))
+        e.definitions.clear();
     e.foreign = e.definitions.empty() && (elsewhere || reserved(name) || well_known(name));
     return e;
 }

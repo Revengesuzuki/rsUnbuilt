@@ -50,6 +50,9 @@ public:
     // No project option changes it: the compiler or a system header sets it, or
     // the source works it out from such macros alone.
     bool fixed(const std::string& m, const std::map<std::string, int>& origins, int depth = 0) const;
+    // BUILT_BY, a number that the source picks by compiler, and BUILT_BY_CUDA,
+    // one of the numbers it can have. Another value would be a lie.
+    bool numbered(const std::string& m) const;
     bool tested(const std::string& m) const { return tested_.count(m) != 0; } // by any #if
     bool names_platforms(const std::string& prefix) const; // some tested macro is the prefix and a known platform
     bool has_default(const std::string& m) const { return defaults_.count(m) != 0; }
@@ -58,10 +61,12 @@ public:
 private:
     Verdict another_way(const Branch& b, const std::vector<const Branch*>& tests, Verdict otherwise, const std::map<std::string, int>& origins,
                         const std::set<std::string>& on, const std::set<std::string>& off) const;
+    bool wraps_option(const std::string& cond, const std::string& name) const;
     void note_origin(const Scan& s, int branch, const std::string& m, std::string_view define);
     void read_build_file(const std::string& rel, const std::string& text);
 
     std::set<std::string> tested_;
+    std::set<std::string> called_;                // AT_LEAST in #if AT_LEAST(9)
     std::map<std::string, std::string> defaults_; // #ifndef X / #define X
     std::map<std::string, std::string> offered_;  // option(X) and -DX in build files
     std::set<std::string> asked_;                 // the option() ones of those
