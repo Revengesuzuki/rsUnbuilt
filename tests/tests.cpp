@@ -763,7 +763,7 @@ static void test_not_the_option()
                        "#ifdef FOR_ASM\n#ifdef LONG_WORDS\nextern word v;\n#endif\n#endif\n");
     b.write("asm2.cpp", "#define FOR_ASM\n#include \"asm.h\"\n");
     b.write("asm.cpp", "#include \"asm.h\"\nword more_words;\n"
-                       "#ifdef BIG_PAGES\nconst char* folder = PAGE_FOLDER;\n#endif\n#ifndef LOCK_STYLE\n#ifdef __APPLE__\n#define LOCK_STYLE 1\n#else\n#define LOCK_STYLE 0\n#endif\n#endif\n#if LOCK_STYLE\nint lock(struct statfs& f) { return f.f_flags; }\n#endif\n"
+                       "#ifdef BIG_PAGES\nconst char* folder = PAGE_FOLDER;\n#endif\n#ifndef LOCK_STYLE\n#ifdef __HAIKU__\n#define LOCK_STYLE 1\n#else\n#define LOCK_STYLE 0\n#endif\n#endif\n#if LOCK_STYLE\nint lock(struct statfs& f) { return f.f_flags; }\n#endif\n"
                        "#ifdef __mips__\n#define SMALL_CPU 1\n#endif\n#if SMALL_CPU\n#define HALF_WORDS 1\n#endif\n#ifndef HALF_WORDS\n#define HALF_WORDS 0\n#endif\n#if HALF_WORDS\nint half = high_half;\n#endif\n"
                        "struct Tail { int zz_seek; };\n#define TAIL_SEEK(t) ((t)->seek)\n#ifdef HARDEN\nint harden(Tail* t) { return TAIL_SEEK(t); }\n#endif\n"
                        "#ifdef MAKE_X64_MASM\nhalf @ half\n#endif\n"
@@ -879,12 +879,15 @@ static void test_wants_more()
     b.write("p/members.inc", "int old;\n");
     b.write("p/configure", "#!/bin/sh\nsymbol WITH_MOUNTS\n");
     b.write("p/Makefile", "DEPEND = -DWINDOW -DFAST_EXIT -DCARD_LOCK\n");
-    b.database("p/one", {"p/a.cpp"}, "-Isys");
+    b.database("p/one", {"p/a.cpp"}, "-std=c++17 -Isys");
     CHECK(b.run({"record", "--root", "p", "-p", "p/one", "--job", "one"}).code == 0);
     auto o = b.run({"try", "one.rsu.json", "--root", "p", "-p", "p/one"});
-    CHECK(o.code == 1 && o.has("4 options do not compile") && o.has("  WRONG  (") && o.has("  CARD_LOCK  (") && o.has("  TWO_WAYS  (") && o.has("  PLAIN_ATOMIC  ("));
+    CHECK(o.code == 1 && o.has("  WRONG  (") && o.has("  CARD_LOCK  (") && o.has("  TWO_WAYS  (") && o.has("  PLAIN_ATOMIC  ("));
     CHECK(o.has("  WEB_SSL  (-DWEB_SSL with -DLIB_COMPAT -DLIB_CRYPTO, ") || o.has("  WEB_SSL  (-DWEB_SSL with -DLIB_CRYPTO -DLIB_SSL, "));
-    CHECK(o.has("towupper is in <wctype.h>, and HAVE_WCTYPE_H is not set"));
+    if (fs::exists("/usr/include/wctype.h")) { // not on macOS
+        CHECK(o.has("4 options do not compile"));
+        CHECK(o.has("towupper is in <wctype.h>, and HAVE_WCTYPE_H is not set"));
+    }
     CHECK(o.has("the build generates the names with WORD_") && o.has("State takes members from another file") && o.has("WITH_MOUNTS is set by the configure script"));
     CHECK(o.has("WINDOW comes with one of those in a.cpp:16"));
     CHECK(o.has("written for another platform, a compiler or a library: 2"));
