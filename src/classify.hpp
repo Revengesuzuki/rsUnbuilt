@@ -70,13 +70,14 @@ private:
     bool wraps_option(const std::string& cond, const std::string& name) const;
     void note_origin(const Scan& s, int branch, const std::string& m, std::string_view define);
     bool platform_made(const std::string& m, int depth) const; // set for some platforms and nothing else
+    void find_parts();
     void read_build_file(const std::string& rel, const std::string& text);
 
     std::set<std::string> tested_;
     std::set<std::string> called_;                // AT_LEAST in #if AT_LEAST(9)
     std::map<std::string, std::string> defaults_; // #ifndef X / #define X
     std::map<std::string, std::string> offered_;  // option(X) and -DX in build files
-    std::map<std::string, std::string> values_;   // -DX=... where no #if reads X
+    std::map<std::string, std::string> values_;   // -DX=... or X=... in a CMake call, where no #if reads X
     std::set<std::string> asked_;                 // the option() ones of those
     std::set<std::string> fixed_;                 // #define X without a guard, or a computed default
     // For those, and for what they are made of: the names in the conditions
@@ -85,9 +86,10 @@ private:
     std::set<std::string> results_;               // NAME in check_c_source_compiles(... NAME)
     std::set<std::string> configured_;            // #cmakedefine X, or #undef X in a template
     std::set<std::string> scripted_;
-    std::set<std::string> autoconf_;   // AC_DEFINE([X], ...), an option as often as a result
+    std::set<std::string> docs_;                  // set in the configuration of Doxygen
+    std::set<std::string> autoconf_;   // AC_DEFINE([X], ...) and conf.set('X', ...), an option as often as a result
     std::set<std::string> in_code_;               // used outside directives
-    std::set<std::string> parts_;                 // #ifdef X, later #undef X in an .inc file: picks a part of it for one #include
+    std::set<std::string> parts_;                 // #ifdef X, later #undef X in an .inc file: picks a part of it for one #include. And see find_parts
 };
 
 // #ifndef X whose first line of its own is #define X

@@ -103,6 +103,7 @@ bool well_known(const std::string& n)
         "GetLastError", "OutputDebugString", "OutputDebugStringA", "OutputDebugStringW", "QueryPerformanceCounter", "QueryPerformanceFrequency",
         "WSACleanup", "WSAGetLastError", "WSAStartup", "closesocket", "ioctlsocket",
         "errno_t", "rsize_t", // the optional part of C11
+        "os_unfair_lock",
         "ConstantBuffer", "RWStructuredBuffer", "StructuredBuffer", "cbuffer", "float2", "float3", "float4", "float4x4", "sampler2D"};
     return all.count(n) != 0 || n.rfind("vDSP_", 0) == 0; // Apple's Accelerate
 }

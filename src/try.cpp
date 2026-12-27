@@ -1077,8 +1077,8 @@ private:
             a.state = l.places.empty() ? State::NotEntered : State::Compiles;
             return a;
         }
+        Settings all = s;
         if (!l.asks()) {
-            Settings all = s;
             std::string wish;
             look_for_more(all, l, wish);
             a.flags = describe(s, all, l);
@@ -1123,7 +1123,7 @@ private:
                     a.state = State::Refused;
                     hint_ = n + " is set by the configure script";
                 }
-        if (a.state >= State::Unnamed && umbrella())
+        if (a.state >= State::Unnamed && umbrella(all))
             a.state = State::Refused;
         if (a.state >= State::Unnamed && l.where.empty() && broken_without(s)) {
             a.state = State::Refused;
@@ -1162,10 +1162,10 @@ private:
     }
 
     // #if defined(WINDOW_GTK) || defined(WINDOW_MOTIF), #define WINDOW: with
-    // WINDOW alone there is nothing below it.
-    bool umbrella()
+    // WINDOW alone there is nothing below it. all: with the second options.
+    bool umbrella(const Settings& all)
     {
-        for (auto& o : option_names())
+        for (auto& [o, value] : all)
             for (const Site& d : names_.defines(o)) {
                 const Scan& s = f_.a.project.sources.at(d.file);
                 for (int b = Names::branch_at(s, d.line); b >= 0; b = s.branches[size_t(b)].parent) {
@@ -1259,6 +1259,9 @@ private:
                 now = State::Refused;
             else if (e.text.rfind("expected", 0) == 0 && exports(e))
                 now = State::Refused, hint_ = "belongs into a C++20 module";
+            else if (e.text == "function definition is not allowed here"
+                     && std::none_of(all.begin() + long(begin), all.begin() + long(end), [](auto& x) { return x.text.rfind("expected '}'", 0) == 0; }))
+                now = State::Foreign; // a function inside a function, only GCC has that
             else if (microsoft_line(e) || (!e.declared.empty() && e.declared[0] == '/')) // for another version of a library
                 now = State::Foreign;
             else if (const std::string g = m.names.empty() || !m.owner.empty() || from_elsewhere(m.names[0]) ? std::string() : names_.generated(m.names[0]); !g.empty()) {
@@ -1270,10 +1273,10 @@ private:
                 now = State::Refused;
             else if (!e.earlier.empty() && (e.earlier != e.file || renames(e)))
                 now = State::Elsewhere;
-            else if (first == State::NotEntered && !m.names.empty() && m.owner.empty() && promised(m.names[0]))
+            else if (first == State::NotEntered && !m.names.empty() && m.owner.empty() && (promised(m.names[0]) || banned(m.names[0])))
                 return State::Refused; // what follows is about its relatives
             else if (!m.owner.empty())
-                now = (m.owner == "stat" || !our_type(m.owner) || out_of_reach(m.owner)) && m.owner.find('<') == m.owner.npos ? State::Foreign : State::Broken;
+                now = (m.owner == "stat" || !our_type(m.owner) || out_of_reach(m.owner)) && m.owner.find_first_of("<(") == m.owner.npos ? State::Foreign : State::Broken;
             else if (!m.names.empty() && std::all_of(m.names.begin(), m.names.end(), [&](auto& n) { return names_.definitions(n).empty(); })) {
                 now = names_.foreign(m.names[0]) || from_elsewhere(m.names[0]) || vendored(e.file) ? State::Foreign : State::Unnamed;
                 if (const Site& d = names_.documented(m.names[0]); now == State::Unnamed && d.line) {
@@ -1295,6 +1298,8 @@ private:
                 now = State::Refused;
             else if (!m.names.empty() && other_header(m.names[0], l))
                 now = State::Refused;
+            else if (!m.names.empty() && m.owner.empty() && listed_by_script(m.names[0], e, l))
+                now = State::Refused;
             else if (!m.names.empty() && left_to_user(m.names[0], e, l))
                 now = State::Refused;
             else if (!m.names.empty() && out_of_reach(m.names[0]))
@@ -1305,6 +1310,19 @@ private:
                 first = now;
         }
         return first == State::NotEntered && end > begin ? State::Elsewhere : first;
+    }
+
+    // #define strcpy strcpy_is_banned: the error is the purpose
+    bool banned(const std::string& name)
+    {
+        std::string n = name;
+        std::transform(n.begin(), n.end(), n.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+        for (const char* w : {"banned", "forbidden", "do_not_use", "dont_use"})
+            if (n.find(w) != n.npos && names_.definitions(name).empty()) {
+                hint_ = "the name " + name + " is there to stop the compiler";
+                return true;
+            }
+        return false;
     }
 
     // HAVE_FUNCTION_mul_add, LIB_HAS_GLOBAL_STRING: the option says that the
@@ -1349,6 +1367,36 @@ private:
         return true;
     }
 
+    // char text_red[] = "red"; in text.c, and a script makes text.h with a line
+    // for each of those that are switched on.
+    bool listed_by_script(const std::string& name, const CompilerError& e, const Look& l)
+    {
+        const auto& all = names_.definitions(name);
+        if (all.empty() || std::any_of(all.begin(), all.end(), [&](const Site& d) { return header(d.file) || d.file == e.file; }))
+            return false;
+        for (auto& [file, lines] : l.files) {
+            const auto s = f_.a.project.sources.find(file);
+            std::string top;
+            if (s == f_.a.project.sources.end() || !header(file) || !read_file(f_.root + "/" + file, top))
+                continue;
+            top.resize(std::min<size_t>(top.size(), 400));
+            std::transform(top.begin(), top.end(), top.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+            if (top.find("do not edit") == top.npos && top.find("generated") == top.npos)
+                continue;
+            int others = 0;
+            for (auto& line : s->second.lines)
+                for (auto& w : identifiers(line)) {
+                    const auto& at = names_.definitions(w);
+                    others += std::any_of(at.begin(), at.end(), [&](const Site& d) { return d.file == all[0].file; });
+                    if (others > 5) {
+                        hint_ = name + " is in " + all[0].file + ", and a script lists such names in " + file;
+                        return true;
+                    }
+                }
+        }
+        return false;
+    }
+
     // Nobody here defines this name. Does it belong to a kernel, another system
     // or a library? The first word of the name tells: SO_NOSIGPIPE stands next to
     // the SO_ names of a system header, mbedtls_md5_init behind USE_MBEDTLS.
@@ -1374,12 +1422,16 @@ private:
             if (auto it = all.find(f); it != all.end())
                 outside = std::max(outside, it->second);
         }
+        const std::set<std::string> words = option_words();
+        // LDAP_API_FEATURE_X, #include <ldap.h>, and LDAPURLDesc
+        if (std::any_of(words.begin(), words.end(), [&](auto& w) { return w.size() > 3 && f.size() > w.size() && f.starts_with(w) && names_.library(w); }))
+            return true;
         const int here = names_.family_size(f);
         if (outside > here || (here == 0 && names_.foreign_family_size(f)) || (here < 8 && names_.library(f)))
             return true;
         if (here)
             return false;
-        const std::set<std::string> words = option_words(); // DBMALLOC brings malloc_dump
+        // DBMALLOC brings malloc_dump
         return std::any_of(words.begin(), words.end(), [&](auto& w) { return w == f || (f.size() > 4 && w.ends_with(f)); });
     }
 
@@ -1988,6 +2040,16 @@ private:
             }
             if (l.refusals)
                 continue; // first things first
+            // #ifdef WITH_SSL and #ifdef WITH_TLS, and both have the type
+            if (auto it = f_.a.project.sources.find(e.file); it != f_.a.project.sources.end() && inside(g_, e) && size_t(e.line) <= it->second.lines.size()
+                && (e.text.find("redefinition") != e.text.npos || e.text.rfind("conflicting types", 0) == 0 || e.text.rfind("conflicting declaration", 0) == 0)) {
+                const Scan& s = it->second;
+                site.reset();
+                for (auto& w : identifiers(s.lines[size_t(e.line) - 1]))
+                    for (const Site& d : names_.definitions(w))
+                        if (const int b = d.file == e.file && d.line != e.line ? Names::branch_at(s, d.line) : -1; b >= 0 && s.branches[size_t(b)].entered)
+                            about = w, home = d.file, offer(settings(avoid(s, b), false), 0);
+            }
             const Missing m = missing_names(e.text);
             std::vector<std::string> names = m.names;
             const size_t sure = names.size();
@@ -2010,7 +2072,9 @@ private:
                     continue;
                 about = n;
                 size_t looked = 0;
-                for (const Site& d : names_.definitions(n)) {
+                std::vector<Site> all = names_.definitions(n); // the type that lacks "name" first, everybody has a "name"
+                std::stable_partition(all.begin(), all.end(), [&](const Site& d) { return homes.count(d.file) != 0; });
+                for (const Site& d : all) {
                     if (++looked > 200)
                         break;
                     home = d.file;
@@ -2045,6 +2109,13 @@ private:
     {
         if (c.member || c.files.count(e.file))
             return true;
+        // the file with the definition would ask for the same header
+        std::string missing = e.text.substr(0, e.text.find(": No such file"));
+        if (const size_t q = e.text.find('\''); q == 0)
+            missing = e.text.substr(1, e.text.find('\'', 1) - 1);
+        for (const Site& i : names_.includes(missing))
+            if (c.files.count(i.file))
+                return true;
         for (auto& f : c.files) // the very file with the definition
             if (e.text.find(fs::path(f).filename().string()) != e.text.npos)
                 return true;

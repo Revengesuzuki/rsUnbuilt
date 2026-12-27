@@ -45,24 +45,30 @@ bool platform_name(const std::string& m)
     if (starts(m, "__") || (m.size() > 1 && m[0] == '_' && std::isupper(static_cast<unsigned char>(m[1]))))
         return true;
     static const std::set<std::string> names = {
-        "aix", "amiga", "amigaos", "android", "applec", "atari", "atarist", "beos", "bsd", "bsdi", "c_plusplus", "cbmc", "compiler_clang", "compiler_gcc", "compiler_msvc", "cplusplus", "cygwin", "darwin", "djgpp", "dos", "dos32", "dos32x", "emscripten",
-        "freebsd", "haiku", "hpux", "i386", "i486", "i586", "i686", "linux", "lint", "macintosh", "macos", "macosx", "mingw", "mingw32", "mips", "msdos",
+        "aix", "amiga", "amigaos", "android", "apollo", "applec", "atari", "atarist", "beos", "bsd", "bsdi", "c_plusplus", "cbmc", "compiler_clang", "compiler_gcc", "compiler_msvc", "cplusplus", "cygwin", "darwin", "djgpp", "dos", "dos32", "dos32x", "emscripten",
+        "freebsd", "haiku", "hpux", "i386", "i486", "i586", "i686", "iris4d", "linux", "lint", "mach", "macintosh", "macos", "macosx", "mingw", "mingw32", "mips", "mpe", "msdos",
         "msvc", "netbsd", "next", "openbsd", "os2", "os400", "osx", "qnx", "rc_invoked", "riscos", "sgi", "solaris", "sparc", "sun",
         "sunos", "sunos4", "sunos5", "svr4", "swig", "symbian", "sys16bit", "ultrix", "under_ce", "unicode", "unix", "vax", "vms", "vxworks", "watcom", "win16", "win32", "win64", "wince",
         "windows", "winrt"};
     std::string l = lower(m);
     if (names.count(l) || l == "_cplusplus_" || l == "os_win" || l.ends_with("_os_win") || starts(m, "TARGET_OS_") || starts(m, "TARGET_CPU_") || starts(m, "WINAPI_"))
         return true;
+    if (const size_t b = m.size() > 6 && m.ends_with("__") ? m.rfind("__", m.size() - 3) : m.npos; b != m.npos && names.count(l.substr(b + 2, l.size() - b - 4))) // LIB__UNIX__
+        return true;
     for (const char* order : {"little_endian", "littleendian", "big_endian", "bigendian"}) // LIB_BIG_ENDIAN
         if (l.ends_with(order))
             return true;
+    // hpux11, netbsd1: with the version of the system
+    static const std::set<std::string> versioned = {"aix", "darwin", "freebsd", "hpux", "irix", "netbsd", "openbsd", "osf", "solaris", "sunos"};
+    if (const size_t e = l.find_last_not_of("0123456789"); e != l.npos && e + 1 < l.size() && versioned.count(l.substr(0, e + 1)))
+        return true;
     // AIX_CC, PROJECT_UNIX_OPENBSD, SENDFILE_IS_MACOSX: the platform is the first or last word
     static const std::set<std::string> words = {
-        "aarch64", "arm", "arm64", "armv7", "armv8", "loongarch", "loongarch64", "mips", "mips64", "neon", "power8", "power9", "powerpc", "ppc", "ppc32", "ppc64",
+        "aarch64", "arm", "arm64", "armv7", "armv8", "ia64", "loongarch", "loongarch64", "m68k", "mips", "mips64", "neon", "nios2", "power8", "power9", "powerpc", "ppc", "ppc32", "ppc64",
         "riscv", "riscv32", "riscv64", "s390", "s390x", "sparc", "sparc64", "altivec", "lasx", "lsx", "rvv", "sve", "sve2", "vsx", "esp32", "esp8266", "espidf", "stm32", "nrf51", "nrf52", "nrf53", "nrf91",
         "3ds", "dreamcast", "gamecube", "ps2", "ps3", "ps4", "ps5", "psp", "psp2", "vita", "wii", "wiiu", "xbox",
-        "aix", "android", "bsd", "cygwin", "darwin", "djgpp", "dragonfly", "dragonflybsd", "dos", "dos32", "dos32x", "emscripten", "freebsd", "haiku", "hpux", "icc", "ios", "linux", "macos", "macosx",
-        "freertos", "mingw", "msdos", "msvc", "netbsd", "nuttx", "openbsd", "osx", "plan9", "qnx", "solaris", "threadx", "vxworks", "wasm", "watcom", "win32", "win64", "winapi", "wince", "windows", "zephyr"};
+        "aix", "android", "bsd", "cygwin", "cygwin32", "darwin", "djgpp", "dragonfly", "dragonflybsd", "dos", "dos32", "dos32x", "emscripten", "freebsd", "haiku", "hpux", "icc", "ios", "linux", "macos", "macosx",
+        "freertos", "mingw", "msdos", "msvc", "netbsd", "nuttx", "openbsd", "osx", "palmos", "plan9", "qnx", "solaris", "swig", "threadx", "vxworks", "wasm", "watcom", "win32", "win64", "winapi", "wince", "windows", "winnt", "zephyr"};
     if (words.count(l.substr(0, l.find('_'))) || words.count(l.substr(l.rfind('_') + 1)))
         return true;
     // FOO_DLL_IMPORT, BUILD_DLL, USE_WIN32_IDN
@@ -88,7 +94,7 @@ bool means_never(const std::string& m)
 {
     static const std::set<std::string> names = {"notdef", "notyet", "notused", "not_used", "unused", "notneeded", "not_needed", "never", "deadcode", "dead_code", "comment", "comment_only"};
     const std::string l = lower(m);
-    return names.count(l) || l.ends_with("_comment");
+    return names.count(l) || l.ends_with("_comment") || l.ends_with("do_not_compile");
 }
 
 // GL_VERSION_3_2, VK_VERSION_1_0: how some libraries say what they offer
@@ -268,6 +274,8 @@ void Project::read_build_file(const std::string& rel, const std::string& text)
             if (w == "AC_DEFINE" || w == "AC_DEFINE_UNQUOTED")
                 if (const size_t b = text.find_first_not_of("([ \t\n", i); b != text.npos && text[i] == '(')
                     autoconf_.insert(word_at(b));
+            if ((w == "set" || w == "set10" || w == "set_quoted") && rel.ends_with("meson.build") && text.compare(i, 2, "('") == 0)
+                autoconf_.insert(word_at(i + 2));
             --i;
             continue;
         }
@@ -304,6 +312,17 @@ void Project::read_build_file(const std::string& rel, const std::string& text)
         auto ids = identifiers(body);
         if (ids.empty())
             continue;
+        for (size_t k = 0; k < body.size();) { // my_definition(FOLDER="${FOLDER}"), whatever the function is called
+            if (!is_word(body[k])) {
+                ++k;
+                continue;
+            }
+            const size_t b = k;
+            while (k < body.size() && is_word(body[k]))
+                ++k;
+            if (const std::string w = body.substr(b, k - b); k < body.size() && body[k] == '=' && (b == 0 || std::string_view(" \t\n\"").find(body[b - 1]) != std::string_view::npos) && !tested_.count(w))
+                values_.emplace(w, where(at));
+        }
         if (call == "option" || call == "cmake_dependent_option" || (call == "set" && std::find(ids.begin(), ids.end(), "CACHE") != ids.end() && std::find(ids.begin(), ids.end(), "INTERNAL") == ids.end())) {
             if (tested_.count(ids[0]))
                 offered_.emplace(ids[0], where(at)), asked_.insert(ids[0]);
@@ -358,6 +377,17 @@ void Project::load(const std::string& root)
         const std::string rel = p.string().substr(root.size() + 1);
         const bool source = source_name(ext), builds = build_name(name, ext), tmpl = ext == ".in" || ext == ".cmake" || ext == ".cmakein";
         std::string text;
+        // PREDEFINED = NO_PORT DOC_HIDDEN: the second is for Doxygen alone, the first may be a real one
+        if (const std::string l = lower(name); (starts(l, "doxy") || ext == ".dox" || ext == ".cfg" || l.ends_with(".cfg.in")) && read_file(p.string(), text))
+            for (size_t b = text.find("PREDEFINED"), e = b; b != text.npos && e != text.npos && b < text.size(); b = e + 1) {
+                e = text.find('\n', b);
+                const std::string line = text.substr(b, e == text.npos ? e : e - b);
+                for (auto& w : identifiers(line))
+                    if (starts(w, "DOC") || contains(w, "_DOC"))
+                        docs_.insert(w);
+                if (line.find('\\') == line.npos)
+                    break;
+            }
         if (name == "configure" && read_file(p.string(), text) && text.find("GNU Autoconf") == text.npos)
             configure.push_back(std::move(text));
         if (!(source || builds || tmpl) || !read_file(p.string(), text))
@@ -453,8 +483,13 @@ void Project::load(const std::string& root)
                 const Branch& g = s.branches[size_t(b)];
                 auto ids = identifiers(g.cond);
                 guarded = negated(g) && std::find(ids.begin(), ids.end(), m) != ids.end();
-                if (guarded)
+                if (guarded) { // #if defined(_WIN32) && !defined(X)
+                    const Ways ways = solve_unclear(g, true);
+                    computed |= ids.size() > 1 && !ways.empty() && std::all_of(ways.begin(), ways.end(), [&](auto& way) {
+                        return std::any_of(way.begin(), way.end(), [&](const Need& n) { return n.name != m && platform_name(n.name); });
+                    });
                     break;
+                }
                 // the default itself is picked by the platform
                 for (const Branch& x : s.branches)
                     if (x.chain == g.chain && x.line <= g.line)
@@ -476,6 +511,7 @@ void Project::load(const std::string& root)
             }
         }
     }
+    find_parts();
     // #ifndef USE_WIDE, #ifdef CPU_WIDE, #define USE_WIDE, and __AVX__ decides about CPU_WIDE
     for (auto& [m, d] : defaults)
         if (std::any_of(d.between.begin(), d.between.end(), [&, &m = m](auto& w) { return w != m && platform_made(w, 0); })) {
@@ -495,6 +531,38 @@ void Project::load(const std::string& root)
     }
     for (auto& [rel, text] : build)
         read_build_file(rel, text);
+}
+
+// #define FOR_cat, #include "flags.h", and so on in each source file. The header
+// has a part for every one of them. Parts that no file asks for are left over,
+// often from a script that writes the header. Nobody switches them on.
+void Project::find_parts()
+{
+    std::set<std::string> chosen; // by a source file, for the headers below
+    for (auto& [rel, s] : sources) {
+        if (const std::string ext = lower(fs::path(rel).extension().string()); starts(ext, ".h") || ext == ".inc" || ext == ".inl")
+            continue;
+        std::set<int> inner;
+        for (const Branch& b : s.branches)
+            for (int l = b.body; l <= b.end; ++l)
+                inner.insert(l);
+        for (size_t i = 0; i < s.lines.size(); ++i)
+            if (std::string_view rest; directive(s.lines[i], &rest) == "define" && !inner.count(int(i) + 1))
+                if (const auto ids = identifiers(rest); ids.size() == 1 && tested_.count(ids[0]))
+                    chosen.insert(ids[0]);
+    }
+    if (chosen.size() < 10)
+        return;
+    for (auto& [rel, s] : sources) {
+        std::map<std::string, std::set<std::string>> with, without; // by the first word of the name
+        for (const Branch& b : s.branches)
+            if (const auto ids = identifiers(b.cond); ids.size() == 1 && b.parent < 0 && !negated(b))
+                if (const size_t u = ids[0].find('_'); u != std::string::npos && u > 0)
+                    (chosen.count(ids[0]) ? with : without)[ids[0].substr(0, u)].insert(ids[0]);
+        for (auto& [word, names] : without)
+            if (const size_t n = with[word].size(); n >= 10 && n > 2 * names.size())
+                parts_.insert(names.begin(), names.end());
+    }
 }
 
 bool Project::platform_made(const std::string& m, int depth) const
@@ -555,7 +623,7 @@ Kind Project::macro_kind(const std::string& m, const std::map<std::string, int>&
 {
     auto o = origins.find(m);
     const int from = o == origins.end() ? 0 : o->second;
-    if (contains(lower(m), "doxygen"))
+    if (contains(lower(m), "doxygen") || (docs_.count(m) && !from))
         return Kind::Docs;
     if (means_never(m) && !from && !offered_.count(m) && !defaults_.count(m) && !fixed_.count(m))
         return Kind::Constant;
@@ -763,7 +831,9 @@ Project::Verdict Project::judge(const Scan& s, size_t index, const std::map<std:
     int worst = -1;
     // the first reason in this order wins
     static const Kind order[] = {Kind::Constant, Kind::Docs, Kind::Platform, Kind::Probe, Kind::External, Kind::Derived, Kind::Option};
-    for (const Branch* t : tests)
+    for (const Branch* t : tests) {
+        if (t->cond.find_first_of("01") != t->cond.npos && (solve_unclear(*t, true).empty() || solve_unclear(*t, false).empty()))
+            continue; // #if !1 && !defined(X): X does not matter
         for (auto& w : identifiers(t->cond)) {
             if (wraps_option(t->cond, w))
                 continue;
@@ -774,6 +844,7 @@ Project::Verdict Project::judge(const Scan& s, size_t index, const std::map<std:
             if (std::find(names.begin(), names.end(), w) == names.end())
                 names.push_back(w);
         }
+    }
     if (names.empty()) {
         v.kind = Kind::Constant;
         return v;
