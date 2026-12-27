@@ -27,7 +27,7 @@ not entered, platform or compiler: 1
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/how-light.webp"><img width="100%" src="docs/images/art/how-dark.webp" alt="Three steps. Every CI job notes which branches it compiled. The notes are put together. What is left has never been compiled."></picture>
 
-This is version 0.9.0. Expect rough edges.
+This is version 0.10.0. Expect rough edges.
 
 ## Three commands
 
@@ -113,8 +113,8 @@ If the code does not compile, `try` looks for the reason before it blames you:
 The exit code is 1 for the first two and 2 when the project did not compile
 before anything was changed.
 
-How often is it wrong? We ran it on 69 C and C++ projects that we had not looked at
-while writing the rules, in three groups, and read every alarm. The rules were
+How often is it wrong? We ran it on 106 C and C++ projects that we had not looked at
+while writing the rules, in five groups, and read every alarm. The rules were
 changed after each group.
 
 | Projects | Never-built options | Alarms | Real | Wrong | Not decided |
@@ -122,16 +122,18 @@ changed after each group.
 | 33 | 1,329 | 32 | 24 | 8 | |
 | 22 | 702 | 29 | 22 | 7 | |
 | 14 | 657 | 65 | 12 | 50 | 3 |
+| 21 | 713 | 88 | 30 | 58 | |
+| 16 | 804 | 57 | 30 | 26 | 1 |
 
-So one alarm in four was wrong in a project of a new kind, and in the last group
-one project alone gave 46 of the wrong ones: a script makes most of its names during
-the build. Version 0.9.0 recognises all but two of the 65. On the
-same projects it raises one new wrong alarm and finds two more real ones. The real ones use something
+Two projects alone gave 89 of the wrong ones. In both a script writes names or headers
+during the build. Without them one alarm in three was wrong in a project of a new
+kind. Version 0.10.0 still finds all 60 real ones of the last two groups, and 18 of
+the 84 wrong ones are left there. The real ones use something
 that the project has renamed, removed or never included, or hold a plain typing
 mistake. Your project may well hold a pattern that we have not met yet.
 
-GCC and Clang mostly agree. In 19 of these projects 806 options ended under the same
-heading with both and 22 under another one, most of those in one library.
+GCC and Clang mostly agree. In 40 of these projects 1,425 options ended under the same
+heading with both and 32 under another one, most of those in one library.
 
 `action.yml` wraps all three commands and moves the records between jobs. On
 64-bit Intel Linux it downloads the program from the release and checks its
@@ -169,6 +171,8 @@ and never set. These are not options, and the report only counts them:
   takes, such as `#elif defined(USE_TINY)` after `#if defined(__linux__)` when
   all jobs run on Linux
 * an arm that nothing can open, such as `#elif A && B` after `#if A`
+* a part of a header that is left over, when each source file picks its own part with
+  a `#define` in front of the `#include` and none of them picks this one
 * `#if 0`, its old spelling `#ifdef notdef`, and blocks that exist for a
   documentation tool
 

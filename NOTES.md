@@ -21,7 +21,7 @@ were not touched by this. In the other 11, 84 options were reported that had
 been built, and 290 were missed. Records from those versions should be made
 again.
 
-## What was measured, 25 and 26 December 2026
+## What was measured, 25 to 27 December 2026
 
 - Entered branches were checked with a second method: a marker pragma after
   every directive in a copy of the source, then the normal preprocessor. Before
@@ -140,10 +140,35 @@ again.
   changed: 14 were no options, among them processors, endianness, and defaults that a
   platform picks through a second macro (`platform_made` in `classify.cpp`). The
   README has the count for the next 60.
-- What is left of the wrong alarms: a number type that every file has to be built with
+- 0.9.0 was then run on 21 new projects and, after changes, on 16 more, the last two
+  lines of the table in the README. The rules that 0.9.0 had added at its end
+  (`generated`, `put_together`, `scripted`, `default_elsewhere`, `header_unasked`)
+  decided about none of the 1,517 options. They hid nothing there, and they were no help
+  either. What was new: a header that a script writes with one part for each
+  source file (`find_parts` in `classify.cpp`), a name that a script puts into
+  a list of declarations (`listed_by_script` in `try.cpp`), values that a build file hands on
+  through a function of its own or through Meson's `configuration_data` (`read_build_file`), systems with
+  a version in the name such as `hpux11`, a default that comes with a platform in the same
+  condition, names that say themselves that they are banned (`banned`), and macros that only
+  the configuration of Doxygen sets.
+- The search for a second option got three corrections. It looked at the first 200 places with
+  a name, so a member called `name` was not found in a large project. It now also switches
+  off an option that brings a second type of the same name. And it believes a missing header when the
+  file with the definition includes it too.
+- Two questions from 0.9.0 were measured on 10 more recorded projects. `generated` in front of
+  `from_elsewhere` changes one answer out of all, and it hides a real bug, because the names of
+  a system library look generated too. The order stays. `umbrella` also looks at the second option
+  now. That took away one wrong alarm and no real one.
+- 21 of those projects with Clang 18: 619 options under the same heading, 10 under another
+  one. Two of the 10 were mistakes of ours, a function inside a function, which only GCC
+  has, and members of a type without a name.
+- What is left of the 84 wrong ones, 18: a part of a library that is kept without the
+  rest (5), system types and functions that no name gives away (7), and single cases.
+- What is left of the wrong alarms before that: a number type that every file has to be built with
   again, an option for one other system whose errors name the project's own variables, and
   a part of a user interface without the toolkit below it.
-- 71 options that are known to be broken are kept as a check. All 71 are found.
+- The list of options that are known to be broken, kept as a check, has grown from 71 to 109. All are
+  found, and so are the 60 real ones of the last two groups. The list is not in this repository.
   Four of them were lost for a while to rules of 0.9.0 that said too much, which no
   test had shown.
 - Time on two cores, 0.2.0 and then 0.3.0: 9 min 36 s and 3 min 17 s for a

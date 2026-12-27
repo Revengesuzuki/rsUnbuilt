@@ -86,6 +86,8 @@ If another tool ships compiler-backed recording and merging before 10 January,
   of a configuration header.
 - An alarm needs an error that goes away without the option. If the other switches
   that lead into the branch break the file by themselves, it is no alarm.
+- A default that is only set together with a platform, `#if defined(_WIN32) &&
+  !defined(X)`, is no option. The platform picks it.
 - A header in the build folder is changed in the copy like one of the project. The
   copy keeps both folders side by side, because commands may use `../`.
 - The release holds one program, static, for x86-64 Linux. `prebuilt.txt` ties
