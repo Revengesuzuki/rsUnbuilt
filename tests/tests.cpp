@@ -717,7 +717,11 @@ static void test_try_harder()
     CHECK(after("asks for something else", "  FOR_SCREENS  (-DFOR_SCREENS") && o.has("screen_t is in screen.h, which is not included"));
     CHECK(after("errors in other code", "  REMOTE  (-DREMOTE"));
     CHECK(after("written for another platform", "  EXPLORER  (-DEXPLORER"));
-    CHECK(cc == "gcc" ? o.text.find("  NESTED  (-DNESTED") > o.text.find("\ncompiles: ") : after("written for another platform", "  NESTED  (-DNESTED"));
+#ifdef __clang__ // also when it is called gcc, as on macOS
+    CHECK(after("written for another platform", "  NESTED  (-DNESTED"));
+#else
+    CHECK(o.text.find("  NESTED  (-DNESTED") > o.text.find("\ncompiles: "));
+#endif
 
     // the project was not touched and the copy is gone
     std::string text;
