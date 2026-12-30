@@ -162,6 +162,20 @@ again.
 - 21 of those projects with Clang 18: 619 options under the same heading, 10 under another
   one. Two of the 10 were mistakes of ours, a function inside a function, which only GCC
   has, and members of a type without a name.
+- 0.10.0 on 15 new projects, the last line of the table in the README. Of its new rules only two
+  decided about anything in these 722 options: the default that comes with a platform (two
+  options in one project) and systems with a version in the name (one, `osf1`). Both were
+  right. `find_parts`, `listed_by_script`, `banned`, values from a function of the build
+  file, Meson's `set` and the macros of Doxygen hid nothing and were no help either.
+- What came out of that group: `chosen` in `try.cpp` (the other definition of a name
+  stands behind a macro that the source or the configure script sets), `__func__` in an error
+  no longer counts as a word that only a compiler knows, which had hidden a real bug, and with
+  Clang an `expected expression` is skipped when the same line has a name that nobody knows.
+- Can a part of a library be recognised when it is kept outside `third_party`? Not
+  from its first comment. The idea was that the first word of the missing name stands
+  there, and in few other files. Of 20 options with such a word 2 were parts of a library, in
+  44 of 1,445 and 2 of 173 files. The 18 real ones had it in 2 of 272, 2 of 294, 2 of
+  798 or 25 of 1,445 files and also in nearly all files. No limit separates them, so there is no rule.
 - What is left of the 84 wrong ones, 18: a part of a library that is kept without the
   rest (5), system types and functions that no name gives away (7), and single cases.
 - What is left of the wrong alarms before that: a number type that every file has to be built with
@@ -169,6 +183,7 @@ again.
   a part of a user interface without the toolkit below it.
 - The list of options that are known to be broken, kept as a check, has grown from 71 to 109. All are
   found, and so are the 60 real ones of the last two groups. The list is not in this repository.
+  With the 36 real ones of the 15 projects it holds 205.
   Four of them were lost for a while to rules of 0.9.0 that said too much, which no
   test had shown.
 - Time on two cores, 0.2.0 and then 0.3.0: 9 min 36 s and 3 min 17 s for a

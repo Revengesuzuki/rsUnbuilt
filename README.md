@@ -27,7 +27,7 @@ not entered, platform or compiler: 1
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/how-light.webp"><img width="100%" src="docs/images/art/how-dark.webp" alt="Three steps. Every CI job notes which branches it compiled. The notes are put together. What is left has never been compiled."></picture>
 
-This is version 0.10.0. Expect rough edges.
+This is version 0.11.0. Expect rough edges.
 
 ## Three commands
 
@@ -113,8 +113,8 @@ If the code does not compile, `try` looks for the reason before it blames you:
 The exit code is 1 for the first two and 2 when the project did not compile
 before anything was changed.
 
-How often is it wrong? We ran it on 106 C and C++ projects that we had not looked at
-while writing the rules, in five groups, and read every alarm. The rules were
+How often is it wrong? We ran it on 121 C and C++ projects that we had not looked at
+while writing the rules, in six groups, and read every alarm. The rules were
 changed after each group.
 
 | Projects | Never-built options | Alarms | Real | Wrong | Not decided |
@@ -124,16 +124,20 @@ changed after each group.
 | 14 | 657 | 65 | 12 | 50 | 3 |
 | 21 | 713 | 88 | 30 | 58 | |
 | 16 | 804 | 57 | 30 | 26 | 1 |
+| 15 | 722 | 45 | 35 | 8 | 2 |
 
 Two projects alone gave 89 of the wrong ones. In both a script writes names or headers
-during the build. Without them one alarm in three was wrong in a project of a new
-kind. Version 0.10.0 still finds all 60 real ones of the last two groups, and 18 of
-the 84 wrong ones are left there. The real ones use something
+during the build. In the last group five of the eight wrong ones came from one project,
+where the option is a second way to do something and a line in the source or the
+configure script had picked the first. Version 0.11.0 finds that line and says
+`with -UNAME`, which leaves three wrong ones there. It also finds one more real one.
+
+The real ones use something
 that the project has renamed, removed or never included, or hold a plain typing
 mistake. Your project may well hold a pattern that we have not met yet.
 
-GCC and Clang mostly agree. In 40 of these projects 1,425 options ended under the same
-heading with both and 32 under another one, most of those in one library.
+GCC and Clang mostly agree. In 55 of these projects 2,067 options ended under the same
+heading with both and 45 under another one, most of those in one library.
 
 `action.yml` wraps all three commands and moves the records between jobs. On
 64-bit Intel Linux it downloads the program from the release and checks its
@@ -183,10 +187,10 @@ An option counts when it is all that is missing. `USE_POLL` is reported for
 that some job entered.
 
 `--all` also lists every branch that is no option, with its place, so you can
-check the sorting. It is a set of rules and it makes mistakes. In 55 C and C++ projects it
-named about 1,900 options. We read 60 of them, picked at random: 3 were clearly not
-options, all three names of a platform or a compiler, and 5 more were debatable. The
-three are recognised now. Each project was recorded with a single build, so the count
+check the sorting. It is a set of rules and it makes mistakes. In the 15 projects
+of the last group it named 722 options. We read 60 of them, picked at random: 4 were
+clearly not options, the names of a processor, a system, a kernel and the number format
+of an old computer, and 4 more were debatable. The first three are recognised now. Each project was recorded with a single build, so the count
 says nothing about their CI.
 
 Some options are left unbuilt on purpose. Name them in `.rsunbuilt-allow`,

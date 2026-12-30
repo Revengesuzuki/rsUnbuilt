@@ -88,6 +88,9 @@ If another tool ships compiler-backed recording and merging before 10 January,
   that lead into the branch break the file by themselves, it is no alarm.
 - A default that is only set together with a platform, `#if defined(_WIN32) &&
   !defined(X)`, is no option. The platform picks it.
+- When an option brings a second definition of a name, the first one may stand behind a
+  choice that is no option, made by a line in the source or by the configure script.
+  `try` switches that off too. If both then compile, they are two ways to do one thing.
 - A header in the build folder is changed in the copy like one of the project. The
   copy keeps both folders side by side, because commands may use `../`.
 - The release holds one program, static, for x86-64 Linux. `prebuilt.txt` ties
