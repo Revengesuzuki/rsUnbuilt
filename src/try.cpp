@@ -107,7 +107,7 @@ void blame(const Finding& g, CompilerError& e)
     if (inside(g, e))
         return;
     for (auto& [file, line] : e.macros)
-        if (CompilerError at{file, line, e.text, e.earlier, e.value, e.declared, {}}; inside(g, at)) {
+        if (CompilerError at{file, line, e.text, e.earlier, e.value, e.declared, {}, 0}; inside(g, at)) {
             e = at;
             return;
         }
@@ -167,7 +167,7 @@ std::optional<Errors> compile(const Command& c, const Flags& flags, const std::s
         } else if (size_t n = l.find(": note: "); n != l.npos && !out.empty()) {
             if (l.find("previous", n) != l.npos || l.find("originally", n) != l.npos)
                 if (parse_error(l.replace(n, 8, ": error: "), e) && out.back().earlier.empty())
-                    out.back().earlier = place(e.file);
+                    out.back().earlier = place(e.file), out.back().earlier_line = e.line;
             if ((out.back().text.find("arguments to function") != l.npos || out.back().text.find("no matching function") != l.npos)
                 && (l.find("declared here", n) != l.npos || l.find("candidate", n) != l.npos))
                 if (std::string t = l; parse_error(t.replace(n, 8, ": error: "), e)) // std::min has more than one
@@ -177,13 +177,13 @@ std::optional<Errors> compile(const Command& c, const Flags& flags, const std::s
                 if (parse_error(l.replace(l.find(": note: "), 8, ": error: "), e))
                     out.back().macros.emplace_back(place(e.file), e.line);
         } else if (const char* p = "<command-line>: error: "; l.rfind(p, 0) == 0) {
-            out.push_back({"<command-line>", 0, l.substr(std::string_view(p).size()), {}, true, {}, {}});
+            out.push_back({"<command-line>", 0, l.substr(std::string_view(p).size()), {}, true, {}, {}, 0});
         } else if (first.empty() && l.find("error") != l.npos) {
             first = l;
         }
     }
     if (out.empty())
-        out.push_back({c.file, 0, first.empty() ? "the compiler failed without a message" : first, {}, false, {}, {}});
+        out.push_back({c.file, 0, first.empty() ? "the compiler failed without a message" : first, {}, false, {}, {}, 0});
     return out;
 }
 
@@ -1250,6 +1250,10 @@ private:
             if (e.text.find("' declared void") != e.text.npos
                 && std::any_of(all.begin() + long(begin), all.begin() + long(end), [&](auto& x) { return &x != &e && x.file == e.file && x.line == e.line; }))
                 continue;
+            // *(int_32*)p: Clang says "expected expression" first and what it does not know after that
+            if (e.text == "expected expression"
+                && std::any_of(all.begin() + long(begin), all.begin() + long(end), [&](auto& x) { return x.file == e.file && x.line == e.line && !missing_names(x.text).names.empty(); }))
+                continue;
             State now = State::Broken;
             Missing m = missing_names(e.text);
             if (const std::string w = m.names.empty() ? unknown_call(e) : std::string(); !w.empty())
@@ -1262,6 +1266,8 @@ private:
             else if (e.text == "function definition is not allowed here"
                      && std::none_of(all.begin() + long(begin), all.begin() + long(end), [](auto& x) { return x.text.rfind("expected '}'", 0) == 0; }))
                 now = State::Foreign; // a function inside a function, only GCC has that
+            else if (e.text.find("unsuitable for global register variables") != e.text.npos) // GCC takes more of them than Clang
+                now = State::Foreign;
             else if (microsoft_line(e) || (!e.declared.empty() && e.declared[0] == '/')) // for another version of a library
                 now = State::Foreign;
             else if (const std::string g = m.names.empty() || !m.owner.empty() || from_elsewhere(m.names[0]) ? std::string() : names_.generated(m.names[0]); !g.empty()) {
@@ -1690,6 +1696,8 @@ private:
     bool compiler_word(const std::string& error)
     {
         const std::string w = word_before(error);
+        if (w == "__func__" || w == "__FUNCTION__" || w == "__PRETTY_FUNCTION__") // everybody has these
+            return false;
         return w.size() > 2 && w[0] == '_' && (w[1] == '_' || std::isupper(static_cast<unsigned char>(w[1]))) && names_.defines(w).empty();
     }
 
@@ -1894,6 +1902,10 @@ private:
                 Look n = look(with, copy, probe, seen, candidate.sites, limit);
                 if (n.useless)
                     continue;
+                if (candidate.instead && std::any_of(n.errors.begin(), n.errors.end(), [&](auto& e) {
+                        return second_definition(e) && std::any_of(l.errors.begin(), l.errors.end(), [&](auto& o) { return o.line == e.line && o.file == e.file && second_definition(o); });
+                    }))
+                    continue; // the same line, now against a third one
                 if (!n.asks() && !n.better(before) && n.refusals <= before.refusals)
                     continue;
                 if (!n.asks() && chosen_.size() > 1 && n.refusals <= before.refusals) {
@@ -1947,7 +1959,13 @@ private:
         std::set<Site> sites;
         std::set<size_t> errors; // that it would take away, by index
         bool member = false; // it guards a member of one of our own types
+        bool instead = false; // it takes away the other definition of a name
     };
+
+    static bool second_definition(const CompilerError& e)
+    {
+        return e.text.find("redefinition") != e.text.npos || e.text.rfind("conflicting types", 0) == 0 || e.text.rfind("conflicting declaration", 0) == 0;
+    }
 
     // Options that are on and share a chain with this one: #if A, #elif B. The
     // project wants one of them, so these are switched off.
@@ -1984,7 +2002,7 @@ private:
         std::string about, home;
         std::optional<Site> site;
         std::optional<size_t> error;
-        bool member = false;
+        bool member = false, chosen = false;
         auto offer = [&](const std::vector<Settings>& list, int rank) {
             for (const Settings& c : list) {
                 bool clash = false;
@@ -1993,7 +2011,8 @@ private:
                     auto h = have.find(n);
                     if (h == have.end())
                         news[n] = v;
-                    clash |= (h != have.end() && h->second != v) || (!v && f_.a.project.macro_kind(n, f_.a.origins, false) != Kind::Option);
+                    const Kind k = f_.a.project.macro_kind(n, f_.a.origins, false);
+                    clash |= (h != have.end() && h->second != v) || (!v && k != Kind::Option && !(chosen && (k == Kind::Probe || k == Kind::Derived)));
                 }
                 if (clash || news.empty())
                     continue;
@@ -2001,7 +2020,7 @@ private:
                 if (done.count(key))
                     continue;
                 const int r = rank * 8 + int(std::min<size_t>(news.size(), 7));
-                auto [it, fresh] = found.try_emplace(key, Candidate{r, news, {}, {}, {}, {}, false});
+                auto [it, fresh] = found.try_emplace(key, Candidate{r, news, {}, {}, {}, {}, false, false});
                 it->second.rank = std::min(it->second.rank, r);
                 it->second.names.insert(about);
                 if (!home.empty())
@@ -2011,6 +2030,7 @@ private:
                 if (error)
                     it->second.errors.insert(*error);
                 it->second.member |= member;
+                it->second.instead |= chosen;
             }
         };
         auto add = [&](const Site& at, int rank) {
@@ -2040,15 +2060,32 @@ private:
             }
             if (l.refusals)
                 continue; // first things first
-            // #ifdef WITH_SSL and #ifdef WITH_TLS, and both have the type
-            if (auto it = f_.a.project.sources.find(e.file); it != f_.a.project.sources.end() && inside(g_, e) && size_t(e.line) <= it->second.lines.size()
-                && (e.text.find("redefinition") != e.text.npos || e.text.rfind("conflicting types", 0) == 0 || e.text.rfind("conflicting declaration", 0) == 0)) {
-                const Scan& s = it->second;
+            // #ifdef WITH_SSL and #ifdef WITH_TLS, and both have the type. The other
+            // one may also be a choice of the source or of the configure script.
+            if (auto it = f_.a.project.sources.find(e.file); it != f_.a.project.sources.end() && size_t(e.line) <= it->second.lines.size()
+                && (inside(g_, e) || inside(g_, {e.earlier, e.earlier_line, {}, {}, false, {}, {}, 0}))
+                && second_definition(e)) {
                 site.reset();
-                for (auto& w : identifiers(s.lines[size_t(e.line) - 1]))
+                chosen = true;
+                auto without = [&](const Site& d) {
+                    const auto s = f_.a.project.sources.find(d.file);
+                    if (s == f_.a.project.sources.end())
+                        return;
+                    if (const int b = Names::branch_at(s->second, d.line); b >= 0 && s->second.branches[size_t(b)].entered)
+                        home = d.file, offer(settings(avoid(s->second, b), false), 0);
+                };
+                for (auto& w : identifiers(it->second.lines[size_t(e.line) - 1]))
                     for (const Site& d : names_.definitions(w))
-                        if (const int b = d.file == e.file && d.line != e.line ? Names::branch_at(s, d.line) : -1; b >= 0 && s.branches[size_t(b)].entered)
-                            about = w, home = d.file, offer(settings(avoid(s, b), false), 0);
+                        if (d.file == e.file && d.line != e.line)
+                            about = w, without(d);
+                if (!e.earlier.empty()) {
+                    without({e.earlier, e.earlier_line});
+                    without({e.file, e.line}); // the option's own code may be the first one
+                    if (e.earlier[0] == '/') // a header of a library, and the #include for it
+                        for (const Site& d : names_.includes(e.earlier))
+                            without(d);
+                }
+                chosen = false;
             }
             const Missing m = missing_names(e.text);
             std::vector<std::string> names = m.names;
@@ -2167,7 +2204,7 @@ bool parse_error(const std::string& l, CompilerError& e)
     const std::string n = l.substr(line + 1, col - line - 1);
     if (n.empty() || n.size() > 9 || !std::all_of(n.begin(), n.end(), [](unsigned char c) { return std::isdigit(c); }))
         return false;
-    e = {l.substr(0, line), std::stoi(n), l.substr(at + skip), {}, false, {}, {}};
+    e = {l.substr(0, line), std::stoi(n), l.substr(at + skip), {}, false, {}, {}, 0};
     return true;
 }
 

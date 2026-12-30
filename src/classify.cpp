@@ -46,8 +46,8 @@ bool platform_name(const std::string& m)
         return true;
     static const std::set<std::string> names = {
         "aix", "amiga", "amigaos", "android", "apollo", "applec", "atari", "atarist", "beos", "bsd", "bsdi", "c_plusplus", "cbmc", "compiler_clang", "compiler_gcc", "compiler_msvc", "cplusplus", "cygwin", "darwin", "djgpp", "dos", "dos32", "dos32x", "emscripten",
-        "freebsd", "haiku", "hpux", "i386", "i486", "i586", "i686", "iris4d", "linux", "lint", "mach", "macintosh", "macos", "macosx", "mingw", "mingw32", "mips", "mpe", "msdos",
-        "msvc", "netbsd", "next", "openbsd", "os2", "os400", "osx", "qnx", "rc_invoked", "riscos", "sgi", "solaris", "sparc", "sun",
+        "freebsd", "haiku", "hpux", "i386", "i486", "i586", "i686", "ibmpc", "iris4d", "kernel", "linux", "lint", "mach", "macintosh", "macos", "macosx", "mieee", "mingw", "mingw32", "mips", "mpe", "msdos",
+        "msvc", "netbsd", "next", "openbsd", "os2", "os400", "osx", "qnx", "rc_invoked", "riscos", "sgi", "sh3", "sh4", "solaris", "sparc", "sun",
         "sunos", "sunos4", "sunos5", "svr4", "swig", "symbian", "sys16bit", "ultrix", "under_ce", "unicode", "unix", "vax", "vms", "vxworks", "watcom", "win16", "win32", "win64", "wince",
         "windows", "winrt"};
     std::string l = lower(m);
@@ -67,7 +67,7 @@ bool platform_name(const std::string& m)
         "aarch64", "arm", "arm64", "armv7", "armv8", "ia64", "loongarch", "loongarch64", "m68k", "mips", "mips64", "neon", "nios2", "power8", "power9", "powerpc", "ppc", "ppc32", "ppc64",
         "riscv", "riscv32", "riscv64", "s390", "s390x", "sparc", "sparc64", "altivec", "lasx", "lsx", "rvv", "sve", "sve2", "vsx", "esp32", "esp8266", "espidf", "stm32", "nrf51", "nrf52", "nrf53", "nrf91",
         "3ds", "dreamcast", "gamecube", "ps2", "ps3", "ps4", "ps5", "psp", "psp2", "vita", "wii", "wiiu", "xbox",
-        "aix", "android", "bsd", "cygwin", "cygwin32", "darwin", "djgpp", "dragonfly", "dragonflybsd", "dos", "dos32", "dos32x", "emscripten", "freebsd", "haiku", "hpux", "icc", "ios", "linux", "macos", "macosx",
+        "sunos", "ultrix", "aix", "android", "bsd", "cygwin", "cygwin32", "darwin", "djgpp", "dragonfly", "dragonflybsd", "dos", "dos32", "dos32x", "emscripten", "freebsd", "haiku", "hpux", "icc", "ios", "linux", "macos", "macosx",
         "freertos", "mingw", "msdos", "msvc", "netbsd", "nuttx", "openbsd", "osx", "palmos", "plan9", "qnx", "solaris", "swig", "threadx", "vxworks", "wasm", "watcom", "win32", "win64", "winapi", "wince", "windows", "winnt", "zephyr"};
     if (words.count(l.substr(0, l.find('_'))) || words.count(l.substr(l.rfind('_') + 1)))
         return true;
