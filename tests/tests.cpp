@@ -263,7 +263,9 @@ static void test_rule()
             "#if defined _WIN32 && !defined USE_PAGES\n#define USE_PAGES 1\n#endif\n#if USE_PAGES\nint d7;\n#endif\n" // 135
             "#if !defined QUEUE || defined __DOXYGEN__\n#define QUEUE 0\n#endif\n#if QUEUE\nint d8;\n#endif\n" // 141
             "#ifdef apollo\nint d9;\n#endif\n#ifdef R_SWIG\nint e1;\n#endif\n#ifdef LIB__UNIX__\nint e2;\n#endif\n" // 144, 147, 150
-            "#ifdef DOC_HIDDEN\nint e3;\n#endif\n#ifdef LIB_M68K\nint e4;\n#endif\n"); // 153, 156
+            "#ifdef DOC_HIDDEN\nint e3;\n#endif\n#ifdef LIB_M68K\nint e4;\n#endif\n" // 153, 156
+            "#ifdef SH4\nint e5;\n#endif\n#if SYS_SunOS\nint e6;\n#endif\n#ifdef KERNEL\nint e7;\n#endif\n" // 159, 162, 165
+            "#ifdef IBMPC\nint e8;\n#endif\n#ifdef USE_KERNEL_TIMER\nint e9;\n#endif\n"); // 168, 171
     b.write("doc/Doxyfile.in", "INPUT = .\nPREDEFINED = LOUD \\\n  \"DOC_HIDDEN\"\n");
     std::string parts = "#ifdef NOISE\nint noise;\n#endif\n"; // a script wrote them
     for (std::string w : {"cat", "cp", "ls", "mv", "rm", "tr", "wc", "dd", "du", "df", "id"}) {
@@ -311,10 +313,11 @@ static void test_rule()
     CHECK(at(135).kind == Kind::Derived);
     CHECK(at(153).kind == Kind::Docs);
     CHECK(at(141).kind == Kind::Option);
+    CHECK(at(171).kind == Kind::Option);
     const Scan& h = p.sources.at("parts.h");
     CHECK(p.judge(h, 0, {}, {}, {}).kind == Kind::Option);
     CHECK(p.judge(h, h.branches.size() - 1, {}, {}, {}).kind == Kind::Derived);
-    for (int line : {101, 104, 107, 110, 113, 123, 126, 144, 147, 150, 156})
+    for (int line : {101, 104, 107, 110, 113, 123, 126, 144, 147, 150, 156, 159, 162, 165, 168})
         CHECK(at(line).kind == Kind::Platform);
     b.write("abstract.h", "// how it looks\n#undef LIB_ABSTRACT_\n#ifdef LIB_ABSTRACT_\nclass list;\n#ifdef INNER\nint i;\n#endif\n\n#endif // LIB_ABSTRACT_\n\n");
     b.write("switch.c", "#undef NOISY\n#ifdef NOISY\nint n;\n#endif\nint code;\n");
@@ -807,6 +810,8 @@ static void test_not_the_option()
     b.write("ban.cpp", "#include <string.h>\n#ifdef BAN_COPY\n#define strcpy strcpy_is_banned\n#endif\nvoid ban(char* a) { strcpy(a, \"\"); }\n");
     b.write("engine.cpp", "#ifdef WITH_SSL\nstruct engine { int ssl; };\n#endif\n#ifdef WITH_TLS\nstruct engine { long tls; };\n#endif\nengine* e;\n"
                             "struct outer { union { int a; } in; };\n#ifdef NO_NAME\nint no_name(outer* o) { return o->in.b; }\n#endif\n");
+    b.write("old.cpp", "#ifdef TRACE_REFS\n#define take(p) take_it(p, __func__)\n#endif\nint take(int p) { return p; }\n"
+                          "#ifdef OLD_FLOATS\nlong old_float(float* f) { return *(int_32*)f; }\n#endif\n");
     b.write("gpg.h", "#include <gpg_is_not_there.h>\nint gpg_decrypt(int a);\n");
     b.write("module.h", "#ifdef WITH_GPG\n#include <gpg_is_not_there.h>\n#endif\n");
     b.write("crypt.cpp", "#include \"module.h\"\n#ifdef WITH_GPG\n#include \"gpg.h\"\n#endif\n#ifdef USE_AUTOCRYPT\nint letter = gpg_decrypt(1);\n#endif\n");
@@ -852,10 +857,10 @@ static void test_not_the_option()
     for (const char* f : {"one.cpp", "two.cpp", "three.cpp", "four.cpp"}) // more than try looks at
         b.write(f, "#define API extern\n#include \"api.h\"\n");
     b.write("open.cpp", "#include \"api.h\"\n#include \"plus.h\"\nint more,\n    and_more,\n    a_lot;\n");
-    b.database("one", {"wrap.cpp", "tiny.cpp", "one.cpp", "two.cpp", "three.cpp", "four.cpp", "open.cpp", "hash.cpp", "hash2.cpp", "facts.cpp", "gnu2.cpp", "deep.cpp", "wide.cpp", "asm.cpp", "asm2.cpp", "crypt.cpp", "opcodes.cpp", "texts.cpp", "print.cpp", "ban.cpp", "engine.cpp"}, "-DWITH_SSL -DFRAMEWORK -DUSE_PLUS -fno-exceptions -fno-rtti -Ithird_party/libtiny/include");
+    b.database("one", {"wrap.cpp", "old.cpp", "tiny.cpp", "one.cpp", "two.cpp", "three.cpp", "four.cpp", "open.cpp", "hash.cpp", "hash2.cpp", "facts.cpp", "gnu2.cpp", "deep.cpp", "wide.cpp", "asm.cpp", "asm2.cpp", "crypt.cpp", "opcodes.cpp", "texts.cpp", "print.cpp", "ban.cpp", "engine.cpp"}, "-DWITH_SSL -DFRAMEWORK -DUSE_PLUS -fno-exceptions -fno-rtti -Ithird_party/libtiny/include");
     CHECK(b.run({"record", "-p", "one", "--job", "one"}).code == 0);
     auto o = b.run({"try", "one.rsu.json", "-p", "one"});
-    CHECK(o.code == 1 && o.has("7 options do not compile"));
+    CHECK(o.code == 1 && o.has("9 options do not compile"));
     auto under = [&](const char* title, const char* option) {
         const size_t w = o.text.find(option), t = w == o.text.npos ? w : o.text.rfind("\n" + std::string(title), w);
         return t != o.text.npos && o.text.find("\n  ", t + 1) != o.text.npos && [&] {
@@ -889,6 +894,8 @@ static void test_not_the_option()
     CHECK(under("written for another platform", "  LDAP_FEATURE_X  ("));
     CHECK(under("asks for something else", "  BAN_COPY  (") && o.has("the name strcpy_is_banned is there to stop the compiler"));
     CHECK(under("DOES NOT COMPILE, errors inside", "  NO_NAME  ("));
+    CHECK(under("DOES NOT COMPILE, errors inside", "  TRACE_REFS  ("));
+    CHECK(under("DOES NOT COMPILE, uses a name", "  OLD_FLOATS  ("));
     CHECK(under("needs a second option", "  WITH_TLS  (-DWITH_TLS with -UWITH_SSL"));
     CHECK(under("asks for something else", "  OTHER_PAGES  (") && o.has("PAGE_PLACE is set in options.cmake:2"));
     CHECK(under("asks for something else", "  USE_AUTOCRYPT  (") && o.has("with -DWITH_GPG: module.h:2: "));
@@ -1078,6 +1085,42 @@ static void test_line_directive()
     CHECK(o.code == 1 && o.has("MORE  1 branch") && o.has("LAST  1 branch") && !o.has("TRACE") && !o.has("parts.h:"));
 }
 
+// Two ways to do the same thing, and the project has chosen one of them. The
+// choice is no option: a line in the source, or an answer of the configure script.
+static void test_other_choice()
+{
+    Sandbox lib, b;
+    lib.write("text/history.h", "struct entry { int number; };\n");
+    b.write("configure.ac", "AC_DEFINE(HAVE_LIBTEXT, 1, [Define if you have libtext])\n");
+    b.write("config.h.in", "#undef HAVE_LIBTEXT\n");
+    b.write("build/config.h", "#define HAVE_LIBTEXT 1\n");
+    b.write("history.cpp", "#include \"build/config.h\"\n#ifdef HAVE_LIBTEXT\n#include <text/history.h>\n#endif\n"
+                             "#ifdef OWN_HISTORY\nstruct entry { char* line; };\n#endif\nentry* first;\n");
+    b.write("bessel.cpp", "#define ANY_CPU 1\n#ifdef ANY_CPU\nstatic const double P[2] = { 1, 2 };\n#endif\n"
+                            "#ifdef BY_WORDS\nstatic const unsigned short P[8] = { 1, 2 };\n#endif\ndouble bessel(double x) { return x * P[1]; }\n");
+    b.write("beta.cpp", "#define NEW_BETA\n#undef OLD_BETA\n#ifdef NEW_BETA\nstatic double in_beta(double);\n#define beta(a) in_beta(a)\n#endif\n"
+                          "#ifdef OLD_BETA\ndouble beta(double x)\n{\n    return x;\n}\n#endif\ndouble f() { return beta(2); }\n"
+                          "#ifdef NEW_BETA\nstatic double in_beta(double a)\n{\n    return a;\n}\n#endif\n");
+    // no choice, a mistake: the name is taken whatever is switched off
+    b.write("twice.cpp", "#define ANY_CPU 1\nstruct twice { int a; };\n#ifdef ANY_CPU\nstruct other { int a; };\n#endif\n"
+                           "#ifdef WITH_TWICE\nstruct twice { long a; };\n#endif\nother* o;\n");
+    b.database("one", {"history.cpp", "bessel.cpp", "beta.cpp", "twice.cpp"}, "-isystem " + lib.dir.string());
+    CHECK(b.run({"record", "-p", "one", "--job", "one"}).code == 0);
+    auto o = b.run({"try", "one.rsu.json", "-p", "one"});
+    CHECK(o.has("  OWN_HISTORY  (-DOWN_HISTORY with -UHAVE_LIBTEXT"));
+    CHECK(o.has("  BY_WORDS  (-DBY_WORDS with -UANY_CPU"));
+    CHECK(o.has("  OLD_BETA  (-DOLD_BETA with -UNEW_BETA"));
+    const size_t broken = o.text.find("DOES NOT COMPILE, errors inside"), second = o.text.find("needs a second option");
+    CHECK(broken < o.text.find("  WITH_TWICE  (") && o.text.find("  WITH_TWICE  (") < second);
+#if defined(__clang__) && defined(__x86_64__) // GCC allows it
+    b.write("fast.cpp", "#ifdef FAST_REGISTERS\nregister long* top asm(\"rbx\");\n#endif\nint fast;\n");
+    b.database("two", {"fast.cpp"}, "-std=c++11");
+    CHECK(b.run({"record", "-p", "two", "--job", "two"}).code == 0);
+    CHECK(b.run({"try", "two.rsu.json", "-p", "two"}).has("a compiler or a library: 1\n  FAST_REGISTERS  ("));
+#endif
+    CHECK(second < o.text.find("  OWN_HISTORY  (") && second < o.text.find("  BY_WORDS  (") && second < o.text.find("  OLD_BETA  ("));
+}
+
 int main()
 {
     test_json();
@@ -1103,6 +1146,7 @@ int main()
     test_wants_more();
     test_build_next_door();
     test_line_directive();
+    test_other_choice();
     if (failed)
         std::cerr << failed << " checks failed\n";
     return failed != 0;
