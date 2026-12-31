@@ -49,7 +49,7 @@ together. Then every command of the build has to compile with it. A command that
 asked from then on, so the search learns which files matter. The result is small, but nobody
 proves that it is the smallest.
 
-2.0.0: Windows and `cl.exe`. The work is on the branch `windows` and is not finished. A project
+2.0.0: Windows and `cl.exe`. The work is on the branch `windows`. A project
 whose Windows jobs use `cl.exe` cannot get a full answer with 1.0.1: every branch that only
 those jobs build is missing from the records.
 
@@ -65,16 +65,23 @@ does and needs no marks.
 
 What is left for 2.0.0:
 
-- [ ] both test programs pass on `windows-latest` with `cl.exe`, `clang-cl`, GCC and Clang
-- [ ] real projects on Windows: `record` with `cl.exe` and `clang-cl` against each other, every
-      alarm of `try` read, the jobs of `plan` built. Their names may not show in the log
-- [ ] the words of `cl.exe` that `gnu_words` in `msvc.cpp` does not know yet
-- [ ] broken, empty, large and hostile input on Windows (`tests/hostile.py` runs on Linux only)
-- [ ] the action on Windows, `ci.yml` with a Windows job, the example project
-- [ ] the 227 broken options again, a full reading of the code, README and CHANGELOG
-- [ ] remove `spike.py` and `.github/workflows/spike.yml` from the branch before it is merged
+- [x] both test programs pass on `windows-latest` with `cl.exe`, `clang-cl`, GCC and Clang
+- [x] real projects on Windows, 22 of them: `record` with `cl.exe` and `clang-cl` against each other,
+      every alarm of `try` read, the files of all jobs of `plan` compiled
+- [ ] a second group of 20, after the corrections that came out of the first
+- [ ] broken, large and hostile input: `test_hostile` in `windows_tests.cpp`, and
+      `tests/hostile.py` to its end with GCC and Clang
+- [ ] the action on Windows and `ci.yml` with a Windows job, then the example project
+- [ ] the 227 broken options again. The projects take more than four hours to build on two cores.
+      1.0.1 and this branch gave the same records and the same `try` in 19 projects on Linux
+- [x] a reading of `condition`, `names`, `classify` and `report`
+- [ ] remove `spike.py`, `spike.yml` and `trial.yml` from the branch before it is merged
 
-3.0.0 is not chosen.
+3.0.0 is not chosen. First in line: the linker. 8 of the 36 jobs that `plan` named on Linux did not
+link. Which options need a library or one more source file, and which are broken because a
+function was never written? Nobody sees that before the link. To be measured first: how many of the
+missing names the project defines in a file that the build leaves out, how many a library has, and
+how many nobody has. If the last group is small, this is no major version.
 
 Two other ideas were measured on 31 December 2026 and dropped, with 13 projects:
 

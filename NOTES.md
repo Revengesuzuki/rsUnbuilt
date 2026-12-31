@@ -310,6 +310,17 @@ additions to `test_run` and `test_leaves_nothing`:
 - A copy inside the project, when the folder for temporary files is there, was read as a part of
   the project.
 
+## The trial on Windows, 31 December 2026
+
+`spike.py` and `trial.yml` on the branch `windows` build projects with a package manager that is on the
+runner, with Ninja and `cl.exe` 19.52. The log holds numbers in the place of names, and the full
+answers are encrypted. 22 projects, 226 never-built options: 192 compile alone, 3 alarms, one of them wrong
+(C1188). The 20 plans ask for 41 jobs, 35 of them with nothing but flags, and all files compile with
+these. Nothing in the projects and build folders was changed and nothing stayed in the folder
+for temporary files. `cl.exe` and `clang-cl` entered different branches in 19 projects. We
+read the lists: always the other arm of an `#if` about the compiler,
+or something that follows from it.
+
 ## Things that surprised us
 
 - GCC refuses `-fdirectives-only` together with `-Wunused-macros`. All warning
@@ -388,6 +399,11 @@ additions to `test_run` and `test_leaves_nothing`:
 - Windows loads a DLL from the current folder. `SetDllDirectory("")` stops that for the program itself
   only. With the name of a folder it also counts for the compilers that it starts. A test with a
   DLL in the build folder showed both.
+- `long` has 32 bits there, so the values in an `#if` are `long long` (`Value`).
+- A junction is a link that `std::filesystem` does not call one (`is_link` in `system.cpp`).
+- `#warning` ends a compile with C1188 unless `/std:clatest` is on.
+- In a workflow the environment of `vcvars64.bat` ends with its step. `action.yml` asks
+  `vswhere` again when `INCLUDE` is empty.
 - The Clang on the runner is older than its C++ library wants. The one in Visual Studio fits.
 
 ## Next

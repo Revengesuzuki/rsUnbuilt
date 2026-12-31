@@ -3,6 +3,24 @@
 The notes of the versions before 0.12.1 are on the
 [release page](https://github.com/Revengesuzuki/rsUnbuilt/releases).
 
+## 2.0.0
+
+New: Windows, with `cl.exe` and `clang-cl`. `record`, `report`, `try` and `plan` and the action work
+there as they do on Linux, and records from Windows, Linux and macOS go into one report. A
+project whose Windows jobs use Visual Studio had every branch missing that only those jobs build.
+`cl.exe` does not say which branches it enters, so `record` asks it with marks in a copy of the
+project. `try` reads its errors.
+
+Corrected, on every system:
+
+- `plan` dropped an option when another one of the same job shut its branch in a file that was
+  not looked at for it. Now it gets a job of its own.
+- A file that starts with the mark of UTF-8 lost the branch in its first line. Sources in UTF-16 are
+  read too.
+- Binary numbers such as `0b101` in an `#if` counted as 0.
+- When a folder of the project cannot be read, the program stops with 2 instead of working with half
+  the project.
+
 ## 1.0.1
 
 - With `-fmodules`, Clang does not show the headers of a module, so options in them were
