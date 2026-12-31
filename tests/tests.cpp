@@ -392,6 +392,7 @@ static void test_run()
     // nothing incomplete may look clean, the allow list still hides TRACE here
     CHECK(b.run({"report", "r", "--expect", "3"}).code == 2);
     CHECK(b.run({"report", "r", "--expect", "one,three"}).code == 2);
+    CHECK(b.run({"report", "r", "--expect", ""}).code == 2); // an empty variable in a script
     CHECK(b.run({"report", "r/one.rsu.json", "r/one.rsu.json"}).code == 2); // the same job twice
     CHECK(b.run({"report", "missing.rsu.json"}).code == 2);
     fs::create_directories(b.dir / "empty");
@@ -1301,7 +1302,7 @@ static void test_leaves_nothing()
         return run_process({"sh", "-c", before + " \"$0\" record --job one -p build && " + before + " \"$0\" try one.rsu.json -p build", TOOL}, b.dir.string(), [](std::string_view) {}).status;
     };
     // a cache writes into the home folder, or stays behind as a server
-    for (const char* name : {"ccache", "sccache", "distcc"}) {
+    for (const char* name : {"ccache", "sccache", "distcc", "buildcache", "icecc"}) {
         script(b, name, "echo x > " + (b.dir / "launched").string() + "\nexec \"$@\"\n");
         one_command(b, {(b.dir / name).string(), CXX, "-c", "../a.c"});
         CHECK(both("") == 0);
@@ -1502,6 +1503,48 @@ static void test_last_resort()
     CHECK(r.code == 1 && r.has("WITH_CACHE off")); // a build file switches it on
 }
 
+// A module of Clang hides the branches of its headers, and it goes into a folder that stays.
+static void test_modules()
+{
+#ifdef __clang__
+    Sandbox b;
+    b.write("lib/module.modulemap", "module lib { header \"lib.h\" export * }\n");
+    b.write("lib/lib.h", "#ifdef IN_LIB\nint in_lib = nothing;\n#endif\nint lib(void);\n");
+    b.write("a.c", "#include \"lib/lib.h\"\n#ifdef OPT\nint x;\n#endif\nint y;\n");
+    fs::create_directories(b.dir / "tmp");
+    one_command(b, {CXX, "-x", "c", "-fmodules", "-fmodules-cache-path=cache", "-c", "../a.c"});
+    CHECK(b.run({"record", "--job", "one", "-p", "build"}).code == 0);
+    CHECK(b.run({"report", "one.rsu.json"}).has("2 options never built"));
+    auto o = b.run({"try", "one.rsu.json", "-p", "build"});
+    CHECK(o.code == 1 && o.has("lib.h:2: "));
+    CHECK(!fs::exists(b.dir / "build/cache"));
+    // this one needs them
+    b.write("a.c", "@import lib;\n#ifdef OPT\nint x;\n#endif\nint y = sizeof(lib());\n");
+    one_command(b, {CXX, "-x", "objective-c", "-fmodules", "-fmodules-cache-path=cache", "-I../lib", "-c", "../a.c"});
+    CHECK(run_process({"sh", "-c", "export TMPDIR=\"$PWD/tmp\"; \"$0\" record --job one -p build && \"$0\" try one.rsu.json -p build", TOOL}, b.dir.string(), [](std::string_view) {}).status == 0);
+    CHECK(!fs::exists(b.dir / "build/cache") && fs::is_empty(b.dir / "tmp"));
+#endif
+}
+
+// kill -9 leaves the copy. The next one that is made takes it away, and nothing else.
+static void test_left_behind()
+{
+    Sandbox b;
+    b.write("a.c", "#include \"conf.h\"\n#ifdef OPT\nint x;\n#endif\nint y;\n");
+    b.write("conf.h", "#undef OPT\n");
+    fs::create_directories(b.dir / "tmp/rsunbuilt-abcdef/keep");
+    b.write("tmp/rsunbuilt-abcdeg/.rsunbuilt-lock", "of somebody else\n");
+    fs::create_directory_symlink("rsunbuilt-abcdeg", b.dir / "tmp/rsunbuilt-abcdeh");
+    script(b, "slow", "case \"$PWD $*\" in *$WHEN*) echo x > pid; sleep 3;; esac\nexec " CXX " \"$@\"\n");
+    one_command(b, {(b.dir / "slow").string(), "-c", "../a.c"});
+    const std::string tests = "export TMPDIR=\"$PWD/tmp\"; WHEN=nowhere \"$0\" record --job one -p build || exit 2; "
+                              "(WHEN=/rsunbuilt- exec \"$0\" try one.rsu.json -p build) & p=$!; n=0; while [ $(ls tmp | wc -l) -lt 4 ] || [ -z \"$(find tmp -name pid)\" ]; do sleep 0.1; n=$((n + 1)); [ $n -lt 100 ] || exit 3; done; "
+                              "WHEN=nowhere \"$0\" try one.rsu.json -p build; [ $(ls tmp | wc -l) = 4 ] || exit 4; " // in use
+                              "kill -9 $p; WHEN=nowhere \"$0\" try one.rsu.json -p build; [ \"$(echo $(ls tmp))\" = 'rsunbuilt-abcdef rsunbuilt-abcdeg rsunbuilt-abcdeh' ] || exit 5";
+    CHECK(run_process({"sh", "-c", tests, TOOL}, b.dir.string(), [](std::string_view) {}).status == 0);
+    CHECK(fs::exists(b.dir / "tmp/rsunbuilt-abcdef/keep") && fs::exists(b.dir / "tmp/rsunbuilt-abcdeg/.rsunbuilt-lock"));
+}
+
 int main()
 {
     test_json();
@@ -1538,6 +1581,8 @@ int main()
     test_no_orders();
     test_made_by_the_build();
     test_last_resort();
+    test_modules();
+    test_left_behind();
     if (failed)
         std::cerr << failed << " checks failed\n";
     return failed != 0;

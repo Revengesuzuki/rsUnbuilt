@@ -5,7 +5,7 @@
 #
 # Gives the program broken, huge and hostile input. It may end with 0, 1 or 2 and may
 # write the record it was asked for. Everything else in the folder has to stay as it was.
-# CC picks the compiler. The module cache of Clang may get new files, README.md says so.
+# CC picks the compiler.
 import tempfile, os, sys, json, subprocess, shutil, hashlib, random, time, resource
 
 T = os.path.abspath(sys.argv[1])
@@ -77,7 +77,7 @@ def run(name, args, want=None, secs=60, extra=(), pre=lim):
         rc = "TIMEOUT"
         out = ""
     b = tree(W)
-    ch = [k for k in set(a) | set(b) if a.get(k) != b.get(k) and k != f"{W}/out/r.rsu.json" and not k.startswith(f"{W}/proj/build/mc")]
+    ch = [k for k in set(a) | set(b) if a.get(k) != b.get(k) and k != f"{W}/out/r.rsu.json"]
     ok = rc in (0, 1, 2) and not ch and (want is None or rc == want)
     bad += not ok
     if not ok or os.environ.get("V"):
