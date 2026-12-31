@@ -1462,6 +1462,9 @@ private:
                 now = State::Foreign;
             else if (microsoft_line(e) || absolute_path(e.declared)) // for another version of a library
                 now = State::Foreign;
+            // char a[n]: cl.exe has no arrays with a length that is computed, and has two messages for them
+            else if (e.said.starts_with("C2057") && std::any_of(all.begin() + long(begin), all.begin() + long(end), [&](auto& x) { return x.file == e.file && x.line == e.line && x.said.starts_with("C2466"); }))
+                now = State::Foreign;
             else if (const std::string g = m.names.empty() || !m.owner.empty() || from_elsewhere(m.names[0]) ? std::string() : names_.generated(m.names[0]); !g.empty()) {
                 hint_ = m.names[0] + ": the build generates the names with " + g;
                 return State::Refused;
