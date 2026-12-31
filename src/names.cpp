@@ -45,7 +45,7 @@ Missing missing_names(const std::string& error)
             m.owner = gcc ? quoted[quoted.size() - 2] : says("in namespace") ? std::string() : quoted[1];
         }
     } else if (says("undeclared") || says("unknown type name") || says("not declared") || says("not been declared") || says("does not name a type") || says("is not a member of")
-               || says("implicit declaration") || says("incomplete type") || says("undefined type") || says("incomplete definition of type") || says("must use") || says("incomplete typedef") || says("incomplete element type")) {
+               || says("implicit declaration") || says("use of unknown builtin") || says("incomplete type") || says("undefined type") || says("incomplete definition of type") || says("must use") || says("incomplete typedef") || says("incomplete element type")) {
         m.names = quoted;
         if ((says("is not a member of") || says("has not been declared in") || says("in namespace")) && !quoted.empty())
             m.names = {quoted.front()};
@@ -236,16 +236,30 @@ std::string Names::generated(const std::string& name)
         auto [it, fresh] = generated_.try_emplace(prefix);
         if (fresh) {
             int without = 0, with = 0;
+            std::map<int, int> in; // by file
             for (auto& [n, x] : all_)
-                if (n.size() > prefix.size() && n.starts_with(prefix))
+                if (n.size() > prefix.size() && n.starts_with(prefix)) {
                     without += x.used && x.lines.empty(), with += !x.lines.empty();
+                    if (!x.lines.empty())
+                        ++in[x.lines[0].first];
+                }
             if (without >= 40 && without > 2 * with)
                 it->second = prefix;
+            for (auto& [file, n] : in)
+                if (n >= 200 && n * 10 > with * 9 && bare_list(*files_[size_t(file)].first))
+                    it->second = prefix;
         }
         if (!it->second.empty())
             return it->second;
     }
     return {};
+}
+
+// No person writes hundreds of names without a comment.
+bool Names::bare_list(const std::string& file) const
+{
+    std::string text;
+    return read_file(a_.root + "/" + file, text) && text.find("/*") == text.npos && text.find("//") == text.npos;
 }
 
 int Names::family_size(const std::string& f)
@@ -350,6 +364,16 @@ const std::vector<Site>& Names::undefs(const std::string& macro)
     static const std::vector<Site> none;
     auto it = undefs_.find(macro);
     return it == undefs_.end() ? none : it->second;
+}
+
+bool Names::guards(const std::string& macro)
+{
+    const auto& all = defines(macro);
+    return !a_.project.has_default(macro) && std::any_of(all.begin(), all.end(), [&](const Site& d) {
+        const Scan& s = a_.project.sources.at(d.file);
+        const int b = branch_at(s, d.line);
+        return b >= 0 && s.branches[size_t(b)].parent < 0 && header_guard(s, s.branches[size_t(b)]);
+    });
 }
 
 const std::vector<Names::Arm>& Names::tests(const std::string& macro)

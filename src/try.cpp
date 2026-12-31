@@ -583,6 +583,8 @@ private:
                     continue;
                 change.insert(n.name);
                 const Kind k = f_.a.project.macro_kind(n.name, f_.a.origins, false);
+                if (!mine && (n.op == Need::Undefined || n.op == Need::False) && names_.guards(n.name))
+                    possible = false; // it says that the header was read
                 possible &= mine || !(k == Kind::Docs || f_.a.project.fixed(n.name, f_.a.origins) || (n.op >= Need::Eq && f_.a.project.numbered(n.name)));
             }
             std::vector<Need> needs;
@@ -2142,7 +2144,7 @@ private:
                 continue; // first things first
             // #ifdef WITH_SSL and #ifdef WITH_TLS, and both have the type. The other
             // one may also be a choice of the source or of the configure script.
-            if (auto it = f_.a.project.sources.find(e.file); it != f_.a.project.sources.end() && size_t(e.line) <= it->second.lines.size()
+            if (auto it = f_.a.project.sources.find(e.file); it != f_.a.project.sources.end() && e.line > 0 && size_t(e.line) <= it->second.lines.size()
                 && (inside(g_, e) || inside(g_, {e.earlier, e.earlier_line, {}, {}, false, {}, {}, 0}))
                 && second_definition(e)) {
                 site.reset();
@@ -2168,7 +2170,7 @@ private:
                 chosen = false;
             }
             // void show(int* u) in the option's code, while the header has #define show(u)
-            if (auto it = f_.a.project.sources.find(e.file); e.text.rfind("expected ", 0) == 0 && inside(g_, e) && it != f_.a.project.sources.end() && size_t(e.line) <= it->second.lines.size())
+            if (auto it = f_.a.project.sources.find(e.file); e.text.rfind("expected ", 0) == 0 && inside(g_, e) && it != f_.a.project.sources.end() && e.line > 0 && size_t(e.line) <= it->second.lines.size())
                 for (auto& w : identifiers(it->second.lines[size_t(e.line) - 1]))
                     for (const Site& own : names_.definitions(w))
                         if (own.file == e.file && own.line == e.line)

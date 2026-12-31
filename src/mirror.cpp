@@ -99,9 +99,11 @@ void Mirror::copy(const std::string& from, const std::string& to) const
             else
                 fs::create_directory(twin);
         } else {
-            fs::path target = fs::canonical(p, ec);
-            if (!ec)
-                fs::create_symlink(target, twin);
+            const fs::path target = fs::canonical(p, ec);
+            if (!ec) { // a link to something else in the project leads to its copy
+                const std::string there = it->is_symlink() ? this->twin(target.string()) : std::string();
+                fs::create_symlink(there.empty() ? target.string() : there, twin);
+            }
             ec.clear();
         }
     }
@@ -120,6 +122,10 @@ bool Mirror::redefine(const std::string& file, int line, const std::string& macr
     const std::string copy = twin(file);
     std::string text;
     if (copy.empty() || line < 1 || !read_file(copy, text))
+        return false;
+    // behind a linked folder is no copy but the file itself
+    std::error_code ec;
+    if (const std::string folder = fs::canonical(fs::path(copy).parent_path(), ec).string(); ec || (folder + "/").rfind(dir_ + "/", 0) != 0)
         return false;
     size_t b = 0;
     for (int n = 1; n < line && b != text.npos; ++n)

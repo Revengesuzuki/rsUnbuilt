@@ -92,7 +92,7 @@ bool platform_name(const std::string& m)
 // #ifdef notdef is an old way to write #if 0
 bool means_never(const std::string& m)
 {
-    static const std::set<std::string> names = {"notdef", "notyet", "notused", "not_used", "unused", "notneeded", "not_needed", "never", "deadcode", "dead_code", "comment", "comment_only"};
+    static const std::set<std::string> names = {"notdef", "notyet", "not_yet", "notused", "not_used", "unused", "notneeded", "not_needed", "never", "deadcode", "dead_code", "deletedcode", "deleted_code", "comment", "comment_only"};
     const std::string l = lower(m);
     return names.count(l) || l.ends_with("_comment") || l.ends_with("do_not_compile");
 }
@@ -866,6 +866,14 @@ Project::Verdict Project::judge(const Scan& s, size_t index, const std::map<std:
                 v.kind = Kind::Derived;
                 return v;
             }
+        // #ifndef X, code, #define X: for the case that no line above did it
+        if (names.size() == 1 && fixed_.count(names[0]) && !offered_.count(names[0]))
+            for (int l = b.body; l <= b.end; ++l)
+                if (std::string_view rest; directive(s.lines[size_t(l) - 1], &rest) == "define")
+                    if (const auto ids = identifiers(rest); !ids.empty() && ids[0] == names[0]) {
+                        v.kind = Kind::Derived;
+                        return v;
+                    }
         if (names.size() == 1 && off.count(names[0]))
             v.kind = Kind::BuiltElsewhere;
     } else {

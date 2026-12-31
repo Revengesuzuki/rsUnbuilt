@@ -81,7 +81,7 @@ bool dead(const Scan& s, const Branch& b)
         if (w.size() >= most_ways)
             return false;
         all = both(all, w);
-        if (all.size() >= most_ways)
+        if (all.size() >= most_ways || (!all.empty() && all[0].size() > 200)) // so long a chain takes for ever
             return false;
     }
     return all.empty();

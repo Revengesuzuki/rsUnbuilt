@@ -88,11 +88,14 @@ public:
 
     Tree parse()
     {
+        if (t_.size() > most_parts)
+            return make(Node::Unknown);
         Tree n = binary(0);
         return p_ == t_.size() ? std::move(n) : make(Node::Unknown);
     }
 
 private:
+    static constexpr size_t most_parts = 2000; // the tree is walked by functions that call themselves
     std::vector<std::string> t_;
     size_t p_ = 0;
     int depth_ = 0;

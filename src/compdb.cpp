@@ -52,6 +52,8 @@ std::vector<std::string> split_command(const std::string& s)
 
 namespace {
 
+constexpr size_t most_args = 100000; // files that name each other could go on for ever
+
 // @file arguments have to be opened: an -o inside one would overwrite an object file.
 bool expand_responses(std::vector<std::string>& args, const std::string& dir, int depth = 0)
 {
@@ -59,7 +61,10 @@ bool expand_responses(std::vector<std::string>& args, const std::string& dir, in
     bool found = false;
     for (auto& a : args) {
         std::string text;
-        if (a.size() > 1 && a[0] == '@' && read_file((fs::path(dir) / a.substr(1)).string(), text)) {
+        std::error_code ec;
+        if (out.size() > most_args)
+            return false;
+        if (a.size() > 1 && a[0] == '@' && fs::is_regular_file(fs::path(dir) / a.substr(1), ec) && read_file((fs::path(dir) / a.substr(1)).string(), text)) {
             found = true;
             for (auto& x : split_command(text))
                 out.push_back(x);
@@ -86,10 +91,39 @@ bool fortran(std::string ext)
 bool writes(const std::string& a)
 {
     for (const char* p : {"-ftime-trace", "-fstack-usage", "-fcallgraph-info", "-fdump-", "-save-stats", "--save-stats", "-ftest-coverage", "-fprofile-arcs",
-                          "-fdiagnostics-format=", "-fdiagnostics-add-output=", "-fdiagnostics-set-output=", "-fdeps-"})
+                          "-fdiagnostics-format=", "-fdiagnostics-add-output=", "-fdiagnostics-set-output=", "-fdeps-", "--output=", "-time=",
+                          "--write-", "--dependencies", "--user-dependencies", "-stats-file=", "-fproc-stat-report", "-gen-reproducer"})
         if (starts(a, p))
             return true;
     return a == "--coverage" || a == "-coverage";
+}
+
+// The same, and the name of the file is the next argument.
+bool writes_next(const std::string& a)
+{
+    static const std::set<std::string> all = {"-o", "--output", "-MF", "-MT", "-MQ", "-MJ", "-dependency-file", "-dependency-dot", "-header-include-file", "-stack-usage-file",
+                                              "-serialize-diagnostics", "--serialize-diagnostics", "-main-file-name", "-aux-info", "-diagnostic-log-file"};
+    return all.count(a) != 0;
+}
+
+// -Wp,-DX,-MD,x.d without the part that writes x.d
+std::string without_dependencies(const std::string& a)
+{
+    std::string out = "-Wp";
+    std::vector<std::string> parts;
+    for (size_t b = 4; b <= a.size();) {
+        const size_t e = std::min(a.find(',', b), a.size());
+        parts.push_back(a.substr(b, e - b));
+        b = e + 1;
+    }
+    for (size_t i = 0; i < parts.size(); ++i) {
+        const std::string& p = parts[i];
+        if (p == "-MD" || p == "-MMD" || p == "-MF" || p == "-MT" || p == "-MQ" || p == "-o")
+            ++i;
+        else if (!starts(p, "-M") && !starts(p, "-o"))
+            out += "," + p;
+    }
+    return out == "-Wp" ? std::string() : out;
 }
 
 std::vector<std::string> plain_args(const std::vector<std::string>& in, const std::string& dir)
@@ -103,8 +137,17 @@ std::vector<std::string> plain_args(const std::vector<std::string>& in, const st
             out.push_back(a);
             continue;
         }
-        if (a == "-o" || a == "-MF" || a == "-MT" || a == "-MQ" || a == "-MJ" || a == "-dependency-file" || a == "-serialize-diagnostics" || a == "--serialize-diagnostics" || a == "-main-file-name" || a == "-aux-info" || a == "-diagnostic-log-file") {
+        if (writes_next(a)) {
             ++i;
+            continue;
+        }
+        if (a == "-Xclang" && i + 1 < in.size() && (writes_next(in[i + 1]) || writes(in[i + 1]))) {
+            i += writes_next(in[i + 1]) ? 3 : 1; // -Xclang -dependency-dot -Xclang x.dot
+            continue;
+        }
+        if (starts(a, "-Wp,")) {
+            if (const std::string rest = without_dependencies(a); !rest.empty())
+                out.push_back(rest);
             continue;
         }
         // a precompiled header hides its branches; the header itself is still included
@@ -122,7 +165,7 @@ std::vector<std::string> plain_args(const std::vector<std::string>& in, const st
         std::error_code ec; // see expand_responses
         if (starts(a, "-fmodule-mapper=") && a.ends_with(".modmap") && !fs::exists(fs::path(dir) / a.substr(16), ec))
             continue;
-        if (a == "-c" || a == "-S" || a == "-E" || a == "-pipe" || a == "-P" || a == "-fsyntax-only" || a == "-pedantic-errors" || starts(a, "-M") || (starts(a, "-W") && !starts(a, "-Wp,")) || starts(a, "-Wp,-M") || starts(a, "-save-temps") || starts(a, "--save-temps") || (starts(a, "-o") && !cc1))
+        if (a == "-c" || a == "-S" || a == "-E" || a == "-pipe" || a == "-P" || a == "-fsyntax-only" || a == "-pedantic-errors" || starts(a, "-M") || starts(a, "-W") || starts(a, "-save-temps") || starts(a, "--save-temps") || (starts(a, "-o") && !cc1))
             continue;
         // warnings are dropped because gcc refuses -Wunused-macros here
         if (cc1 && (a == "-Eonly" || a == "-emit-obj" || a == "-emit-llvm" || a == "-emit-llvm-bc" || a == "-sys-header-deps"))
@@ -236,6 +279,8 @@ std::vector<Command> load_commands(const std::string& path)
                 c.problem = "response files are nested too deeply";
             else
                 c.args = plain_args(args, c.dir);
+            if (c.problem.empty() && c.args.empty())
+                c.problem = "the entry has no command";
             for (size_t i = 1; i + 1 < args.size(); ++i)
                 if (args[i] == "-o" && (args[i + 1].ends_with(".gch") || args[i + 1].ends_with(".pch")))
                     headers[(fs::path(c.dir) / args[i + 1]).lexically_normal().string()] = (fs::path(c.dir) / c.file).lexically_normal().string();

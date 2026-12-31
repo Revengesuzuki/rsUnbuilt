@@ -38,6 +38,8 @@ public:
     // the #define lines of a macro
     const std::vector<Site>& defines(const std::string& macro);
     const std::vector<Site>& undefs(const std::string& macro);
+    // is it the include guard of a header; nobody switches that off
+    bool guards(const std::string& macro);
     // the arms of all chains whose condition reads a macro
     struct Arm {
         const std::string* file;
@@ -53,7 +55,8 @@ public:
     const Site& documented(const std::string& name);
     // how many names of this family the project defines, and how many it only uses for other platforms
     int family_size(const std::string& family);
-    // TEXT_ if compiled code is full of TEXT_ names without a definition: something generates them
+    // TEXT_ if compiled code is full of TEXT_ names without a definition, or one bare
+    // list holds hundreds of them: something generates them
     std::string generated(const std::string& name);
     int foreign_family_size(const std::string& family);
     // is there an #include for a file of that name which the project does not have
@@ -72,6 +75,7 @@ private:
         bool elsewhere = false;                 // used in a branch for another platform
         bool used = false;                      // used where some job gets to
     };
+    bool bare_list(const std::string& file) const;
     const Entry& look_up(const std::string& name);
     void read_all();
 

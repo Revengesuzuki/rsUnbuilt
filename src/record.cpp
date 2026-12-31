@@ -152,6 +152,15 @@ void write_record(const Record& r, const std::string& path)
         throw std::runtime_error("cannot write " + path);
 }
 
+// Records come from other machines, so nothing in them is taken for granted.
+static int whole(double d) { return d >= 0 && d <= 2147483647.0 ? int(d) : 0; }
+
+static bool inside_project(const std::string& name)
+{
+    const fs::path p(name);
+    return !name.empty() && p.is_relative() && std::find(p.begin(), p.end(), "..") == p.end();
+}
+
 Record read_record(const std::string& path)
 {
     std::string text;
@@ -165,7 +174,7 @@ Record read_record(const std::string& path)
     Record r;
     r.path = path;
     r.job = j["job"].str;
-    r.commands = int(j["commands"].number);
+    r.commands = whole(j["commands"].number);
     for (auto& s : j["skipped"].items)
         r.skipped.push_back(s.str);
     for (auto& e : j["failures"].items)
@@ -173,12 +182,14 @@ Record read_record(const std::string& path)
     if (!j["complete"].boolean && r.failures.empty())
         r.failures.emplace_back(path, "marked as incomplete");
     for (auto& [name, v] : j["files"].fields) {
+        if (!inside_project(name))
+            throw std::runtime_error("names a file outside the project: " + name);
         FileRecord& fr = r.files[name];
         fr.hash = v["hash"].str;
         for (auto& l : v["entered"].items)
-            fr.entered.insert(int(l.number));
+            fr.entered.insert(whole(l.number));
     }
     for (auto& [name, v] : j["macros"].fields)
-        r.macros[name] = int(v.number);
+        r.macros[name] = whole(v.number);
     return r;
 }

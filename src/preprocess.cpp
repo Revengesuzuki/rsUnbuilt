@@ -6,11 +6,13 @@
 
 #include <algorithm>
 #include <atomic>
+#include <exception>
 #include <filesystem>
 #include <map>
 #include <mutex>
 #include <optional>
 #include <sstream>
+#include <system_error>
 #include <thread>
 
 namespace fs = std::filesystem;
@@ -19,6 +21,8 @@ namespace {
 
 void mark(Lines& l, size_t n)
 {
+    if (n > 20000000) // #line 2147483647, no file is that long
+        return;
     if (l.size() <= n)
         l.resize(n + 64);
     l[n] = true;
@@ -439,15 +443,29 @@ std::string build_folder(const std::string& database, const std::string& root)
 void parallel(size_t count, unsigned threads, const std::function<void(size_t)>& work)
 {
     std::atomic<size_t> next{0};
+    std::exception_ptr wrong;
+    std::mutex lock;
     auto loop = [&] {
-        for (size_t i; (i = next++) < count;)
-            work(i);
+        try {
+            for (size_t i; (i = next++) < count;)
+                work(i);
+        } catch (...) { // for the caller, a thread has nobody above it
+            std::lock_guard l(lock);
+            wrong = std::current_exception();
+            next = count;
+        }
     };
     unsigned n = threads ? threads : std::max(1u, std::thread::hardware_concurrency());
     std::vector<std::thread> pool;
-    for (unsigned t = 1; t < n && t < count; ++t)
-        pool.emplace_back(loop);
+    try {
+        for (unsigned t = 1; t < n && t < count; ++t)
+            pool.emplace_back(loop);
+    } catch (const std::system_error&) {
+        // the system has no more of them, those that are there do the work
+    }
     loop();
     for (auto& t : pool)
         t.join();
+    if (wrong)
+        std::rethrow_exception(wrong);
 }
