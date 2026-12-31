@@ -4,6 +4,7 @@
 #include "msvc.hpp"
 #include "process.hpp"
 #include "scan.hpp"
+#include "scratch.hpp"
 #include "system.hpp"
 
 #include <algorithm>
@@ -423,9 +424,12 @@ Preprocessed preprocess(const Command& c, const std::string& root, const std::st
         return r;
     std::vector<std::string> args = c.args;
     args.insert(args.end(), extra.begin(), extra.end());
-    if (c.style == Style::Cl)
+    std::optional<Scratch> made; // the copy can have links to real folders in it
+    if (c.style == Style::Cl) {
         args.insert(args.end(), {"-nologo", "-E", "-d1PP", "-w"});
-    else if (c.style == Style::ClangCl)
+        const auto to = output_to(made.emplace().dir(), args);
+        args.insert(args.end(), to.begin(), to.end());
+    } else if (c.style == Style::ClangCl)
         args.insert(args.begin() + 1, {"-E", "-clang:-fdirectives-only", "-clang:-dD", "-clang:-dI", "-clang:-fno-use-line-directives", "-w"});
     else
         args.insert(args.end(), {"-E", "-fdirectives-only", "-dD", "-dI", "-w"});

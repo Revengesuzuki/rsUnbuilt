@@ -138,7 +138,10 @@ std::optional<Errors> compile(const Command& c, const Flags& flags, const std::s
     std::vector<std::string> args = c.args;
     args.insert(args.end(), flags.begin(), flags.end());
     const bool cl = c.style == Style::Cl;
+    std::optional<Scratch> made; // files that nobody asked for
     if (cl) { // it stops after 100 errors by itself
+        const auto to = output_to(made.emplace().dir(), args);
+        args.insert(args.end(), to.begin(), to.end());
         args.insert(args.end(), {"-nologo", "-Zs", warnings ? "-wd4068" : "-w"});
     } else if (c.style == Style::ClangCl) {
         args.insert(args.begin() + 1, {"-Zs", "-clang:-fdiagnostics-color=never", "-clang:-fdiagnostics-format=clang", warnings ? "-Wfatal-errors" : "-clang:-ferror-limit=100"});

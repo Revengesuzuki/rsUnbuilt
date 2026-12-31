@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Revengesuzuki
 #include "msvc.hpp"
 #include "scan.hpp"
+#include "system.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -119,10 +120,10 @@ std::vector<std::string> plain_cl_args(const std::vector<std::string>& in, std::
         // these write a file, also with /E or /Zs, or make another program do it
         bool drop = false;
         for (const char* p : {"-Fo", "-Fd", "-Fe", "-FA", "-Fa", "-FR", "-Fr", "-Fm", "-Fi", "-Fp", "-Yc", "-Yu", "-Yd", "-Yl", "-YX", "-Y-", "-MP", "-sourceDependencies", "-scanDependencies",
-                              "-showIncludes", "-doc", "-analyze", "-experimental:log", "-ifcOutput", "-ifcOnly", "-headerUnit:", "-diagnostics:", "-errorReport", "-Bt", "-d1reportTime", "-d1templateStats"})
+                              "-showIncludes", "-doc", "-analyze", "-experimental:log", "-ifcOutput", "-ifcOnly", "-sarifOutput", "-headerUnit:", "-diagnostics:", "-errorReport", "-Bt", "-d1reportTime", "-d1templateStats"})
             if (starts(a, p)) {
                 // the name can be the next argument
-                const bool next = a == p && (starts(a, "-sourceDep") || starts(a, "-scanDep") || starts(a, "-ifcOutput") || a == "-Fo" || a == "-Fd" || a == "-Fe" || a == "-Fp" || a == "-experimental:log")
+                const bool next = a == p && (starts(a, "-sourceDep") || starts(a, "-scanDep") || starts(a, "-ifcOutput") || starts(a, "-sarifOutput") || a == "-Fo" || a == "-Fd" || a == "-Fe" || a == "-Fp" || a == "-experimental:log")
                     && i + 1 < in.size() && !in[i + 1].empty() && in[i + 1][0] != '-' && in[i + 1][0] != '/';
                 if ((a == "-sourceDependencies:directives" || a == "-Fo:" || a == "-Fd:" || a == "-Fe:" || a == "-Fp:") || next)
                     ++i;
@@ -147,6 +148,18 @@ std::vector<std::string> plain_cl_args(const std::vector<std::string>& in, std::
         if (!drop)
             out.push_back(a);
     }
+    return out;
+}
+
+std::vector<std::string> output_to(const std::string& dir, const std::vector<std::string>& args)
+{
+    std::string folder = dir + "/";
+    std::replace(folder.begin(), folder.end(), '/', on_windows ? '\\' : '/');
+    std::vector<std::string> out = {"-Fo" + folder};
+    if (std::any_of(args.begin(), args.end(), [](const std::string& a) {
+            return a == "-interface" || a == "-internalPartition" || starts(a, "-exportHeader") || lower(a).ends_with(".ixx");
+        }))
+        out.insert(out.end(), {"-ifcOutput", folder});
     return out;
 }
 

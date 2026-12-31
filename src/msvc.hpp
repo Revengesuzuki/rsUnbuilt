@@ -19,6 +19,10 @@ std::vector<std::string> split_windows(const std::string& s);
 // Options with "-" in front, without those that write a file, and the warnings apart.
 std::vector<std::string> plain_cl_args(const std::vector<std::string>& in, std::vector<std::string>& warnings);
 
+// cl.exe makes files for #import and for modules, also with /E and /Zs, in the
+// folder where it runs. These options send them to another one.
+std::vector<std::string> output_to(const std::string& dir, const std::vector<std::string>& args);
+
 // The text of a source file with the marks in it. Lines keep their numbers.
 std::string with_marks(const std::string& text, const std::string& file);
 
