@@ -27,7 +27,7 @@ not entered, platform or compiler: 1
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/how-light.webp"><img width="100%" src="docs/images/art/how-dark.webp" alt="Three steps. Every CI job notes which branches it compiled. The notes are put together. What is left has never been compiled."></picture>
 
-This is version 0.12.1. Expect rough edges.
+This is version 0.12.2. Expect rough edges.
 
 ## Three commands
 
@@ -114,9 +114,16 @@ The exit code is 1 for the first two and 2 when the project did not compile
 before anything was changed.
 
 `record` and `try` start the programs that `compile_commands.json` names. Use them on a
-project that you would also build. Options that make a compiler write a file are left out,
-except for the module cache of Clang, which gets new files in the folder that your build
-chose for it.
+project that you would also build. They start nothing else and use no network. `ccache`,
+`sccache` and `distcc` in front of a compiler are left out, and folders in `PATH` count only
+when they start with a `/`.
+
+They write the record, the files after `--json` and `--write-baseline`, and the copy for
+`try`. A file that is already there is replaced only if rsUnbuilt wrote it. Options that
+make a compiler write a file are left out, except for the module cache of Clang, which gets
+new files where your build or Clang keeps it. A compiler that says nothing for 15 minutes is
+stopped and counts as failed. Ctrl-C stops the compilers and removes the copy. After
+`kill -9` the copy stays, look for a folder `rsunbuilt-` with six more letters.
 
 How often is it wrong? We ran it on 151 C and C++ projects that we had not looked at
 while writing the rules, in eight groups, and read every alarm. The rules were
@@ -152,7 +159,8 @@ heading with both and 59 under another one, half of those in one library.
 
 `action.yml` wraps all three commands and moves the records between jobs. On
 64-bit Intel Linux it downloads the program from the release and checks its
-SHA-256, everywhere else it compiles it. This repository uses the action on
+SHA-256, everywhere else it compiles it. The permission `contents: read` is enough. The
+records are put into the folder `rsunbuilt-records` of the checkout. This repository uses the action on
 itself, see [ci.yml](.github/workflows/ci.yml).
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/divider-light.webp"><img width="100%" src="docs/images/art/divider-dark.webp" alt=""></picture>

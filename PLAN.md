@@ -29,12 +29,23 @@ Code 2 wins over code 1. A missing job may be the one that builds the option.
 
 | Until | Work |
 |-------|------|
-| 10 January 2027 | first version: `record`, `report`, allow list, GitHub Action, GCC and Clang |
-| 1 January 2027 | `try`: switch a never-built option on and show the errors inside its own branches; false alarms measured on at least 10 projects |
-| 5 January 2027 | last release, 3.0.0; from 2 January only checks and bug fixes |
+| done | `record`, `report`, allow list, GitHub Action, GCC and Clang |
+| done | `try`: switch a never-built option on and show the errors inside its own branches |
+| 7 January 2027 | the major versions below, as far as they pass the checks |
 
-If another tool ships compiler-backed recording and merging before 10 January,
-`try` moves to the front.
+## Versions
+
+A major version brings one new thing that people who use the program notice. Corrections, checks
+and documents get a small number. Before each major version come tests with GCC 13, GCC 14 and
+Clang, a trial on real projects, a check of everything that finds nothing, and a comparison of
+all files before and after a run.
+
+1.0.0: which jobs are missing? `report` names the options that no job builds, sometimes
+hundreds of them. Nobody adds a job for each. The next question is how few more jobs would be
+enough, and with which options. The program has what it takes to answer it: it knows the
+switches that open each branch, and it can ask the compiler whether a set of them works together.
+
+The ones after that are chosen when 1.0.0 is out.
 
 ## Decisions
 

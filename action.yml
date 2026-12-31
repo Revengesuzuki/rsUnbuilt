@@ -72,6 +72,12 @@ runs:
         BUILD: ${{ inputs.build }}
         ROOT: ${{ inputs.root }}
       run: |
+        # what a name of an artifact cannot have
+        case "$JOB" in
+          *[$'/\\":<>|*?\r\n']*)
+            echo "::error::the input job has a character that no file name can have on every system"
+            exit 2 ;;
+        esac
         mkdir -p rsunbuilt-records
         "$RUNNER_TEMP/rsunbuilt/rsunbuilt" record --job "$JOB" -p "$BUILD" --root "$ROOT" -o "rsunbuilt-records/$JOB.rsu.json"
 
@@ -117,7 +123,7 @@ runs:
         "$RUNNER_TEMP/rsunbuilt/rsunbuilt" "${args[@]}" > "$RUNNER_TEMP/rsunbuilt.txt" 2>&1 || code=$?
         echo "code=$code" >> "$GITHUB_OUTPUT"
         cat "$RUNNER_TEMP/rsunbuilt.txt"
-        { echo '```'; grep -v '^::' "$RUNNER_TEMP/rsunbuilt.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+        { echo '```'; grep -v '^::' "$RUNNER_TEMP/rsunbuilt.txt" | sed 's/```/` ` `/g'; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
         exit $code
 
     - name: Unknown command

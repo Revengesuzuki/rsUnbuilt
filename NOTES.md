@@ -5,6 +5,7 @@
 - `src/condition.*` works out what makes an `#if` true, `src/names.*` looks for
   definitions in the text of the project, `src/mirror.*` is the changeable copy.
   Only `try` uses these three.
+- `src/screen.*` stands between the program and the terminal, `src/process.*` starts and stops compilers.
 - `src/scan.*` finds the `#if` branches of a file, `src/preprocess.*` runs a
   compiler and follows its line markers, `src/classify.*` decides what is an
   option, `src/analyse.*` puts records together. `record`, `report` and `try`
@@ -257,8 +258,25 @@ a test in `test_hostile` or `test_links` that failed before:
   from the command line. It refuses now. A link to a folder of the project leads to the copy
   of that folder, which `try` needs to change a header behind it.
 
-What is left: a response file that is a pipe which nobody fills makes the compiler wait, and
-`rsunbuilt` waits with it. Clang's module cache gets new files.
+The second check, on the same day, read everything again and compared a project, its `.git`,
+the home folder and the folder for temporary files before and after each command, with GCC
+13 and Clang 18. The tests are `test_leaves_nothing`, `test_interrupted`, `test_keeps_files`
+and `test_no_orders`:
+
+- `record -o`, `--json` and `--write-baseline` replaced any file, also a source file.
+- `ccache` wrote into the home folder and `sccache` would have stayed as a server. GCC wrote to the file in
+  `DEPENDENCIES_OUTPUT`, Clang into the folder after `-gen-cdb-fragment-path`.
+- After a signal the compilers went on, and `record` did not stop them either.
+- A pipe that nobody fills made the program wait for ever. As a response file it is refused
+  now, anywhere else the compiler is stopped after 15 minutes without a word (`patience`).
+- With the wrong `--root` a record without a single file counted as complete, and `report`
+  found nothing. That is 2 now.
+- With a `.` in `PATH` a program in the build folder could run instead of the compiler.
+- A row of 30,000 empty `#ifdef` inside each other ended `report` with a stack overflow.
+- A line break and `::error::` in the name of a file made a command for GitHub Actions
+  (`screen.cpp`).
+
+What is left: Clang's module cache gets new files, and `kill -9` leaves the copy of `try`.
 
 ## Things that surprised us
 
@@ -341,9 +359,9 @@ What is left: a response file that is a pipe which nobody fills makes the compil
 3. `#if !IS_ON()`, where the source defines `IS_ON()` as 0 or 1 in two arms: `try`
    does not look for the way to the other definition. None of 69 new projects
    has it, so there is no rule for it.
-4. The last release is 3.0.0, on 5 January 2027 at the latest. Before it come two full
-   checks in a row that find nothing: read everything, run the tests and `tests/hostile.py`.
-   The check of 31 December found mistakes, so it does not count.
+4. The next release comes after a full check that finds nothing: read everything, run the tests
+   and `tests/hostile.py`, and compare all files before and after. Both checks of 31 December
+   found mistakes. What comes in the major versions is in PLAN.md.
 
 ## Making a release
 

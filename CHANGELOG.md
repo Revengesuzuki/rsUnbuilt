@@ -3,6 +3,30 @@
 The notes of the versions before 0.12.1 are on the
 [release page](https://github.com/Revengesuzuki/rsUnbuilt/releases).
 
+## 0.12.2
+
+The program leaves less behind, and it is harder to lose a file with it.
+
+- `record -o`, `--json` and `--write-baseline` replace a file only if rsUnbuilt wrote it. Before,
+  a slip such as `-o src/net.c` cost you the source file.
+- Ctrl-C and other signals stop the compilers too. Before, they went on for a while.
+- `ccache`, `sccache` and `distcc` in front of a compiler are left out. They wrote into the
+  home folder, and `sccache` stays behind as a server.
+- GCC no longer writes to the file in `DEPENDENCIES_OUTPUT` or `SUNPRO_DEPENDENCIES`, and
+  `-gen-cdb-fragment-path` of Clang is dropped.
+- Folders in `PATH` that do not start with `/` are ignored, so a program in the build folder
+  cannot take the place of the compiler.
+- A compiler that says nothing for 15 minutes is stopped and counts as failed. A response
+  file that is a pipe is refused.
+- `record` with the wrong `--root` ends with 2. Before, it wrote an empty record that counted
+  as complete, and `report` found nothing.
+- File names with a line break and `::error::` in them cannot make commands for GitHub Actions
+  any more. The action refuses a job name that cannot be the name of an artifact.
+- 30,000 empty `#ifdef` inside each other ended `report` with a crash.
+
+If the job name or the output file points to something that is no record, `record` now ends
+with 2. Records from 0.12.1 can be used.
+
 ## 0.12.1
 
 Please update. 0.12.0 can damage a file in your build folder, and older versions probably do
