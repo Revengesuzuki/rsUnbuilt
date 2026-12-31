@@ -211,8 +211,14 @@ std::optional<Errors> compile(const Command& c, const Flags& flags, const std::s
             out.push_back(e);
         } else if (size_t n = l.find(": note: "); n != l.npos && !out.empty()) {
             if (std::string t = l; cl && out.back().said.starts_with("C2039") && l.find("see declaration of", n) != l.npos && parse_error(t.replace(n, 8, ": error: "), e))
-                if (const auto ids = identifiers(line_of(real_path(c, e.file), e.line)); std::count(ids.begin(), ids.end(), "namespace"))
-                    out.back().text = gnu_words(out.back().said, "namespace");
+                if (const std::string there = line_of(real_path(c, e.file), e.line); there.find("namespace") != there.npos) {
+                    const std::string words = gnu_words(out.back().said, "namespace"); // 'x' is not a member of 'a::b'
+                    const size_t q = words.rfind('\'', words.size() - 2);
+                    std::string name = words.substr(q + 1, words.size() - q - 2);
+                    name.erase(0, name.rfind("::") == name.npos ? 0 : name.rfind("::") + 2);
+                    if (there.find("namespace " + name) != there.npos)
+                        out.back().text = words;
+                }
             if (l.find("previous", n) != l.npos || l.find("originally", n) != l.npos)
                 if (parse_error(l.replace(n, 8, ": error: "), e) && out.back().earlier.empty())
                     out.back().earlier = place(e.file), out.back().earlier_line = e.line;

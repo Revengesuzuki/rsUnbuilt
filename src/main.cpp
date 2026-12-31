@@ -134,6 +134,7 @@ int run(int argc, char** argv)
 // would lead into the project.
 void set_environment()
 {
+    ignore_current_folder();
     set_environment_variable("LC_ALL", "C"); // compiler messages in one language
     set_environment_variable("VSLANG", "1033"); // the same for cl.exe
     for (const char* n : {"CCACHE_DISABLE", "BUILDCACHE_DISABLE"}) // g++ can be a link to ccache, which writes into the home folder

@@ -280,12 +280,14 @@ std::string gnu_words(const std::string& text, const std::string& source)
     if (code == "3861")
         return first + " was not declared in this scope";
     if (code == "2039") {
-        if (q.size() < 2 || q[1] == "std" || starts(q[1], "std::") || source == "namespace")
+        if (q.size() < 2 || q[1] == "std" || starts(q[1], "std::") || source == "namespace") // see compile in try.cpp
             return first + " is not a member of " + last;
         return last + " has no member named " + first;
     }
-    if (code == "2061") // syntax error: identifier 'x'
-        return "unknown type name " + first;
+    if (code == "2061") { // syntax error: identifier 'x', in C the name behind the type
+        const std::string w = word_in_front(q[0]);
+        return "unknown type name " + (w.empty() ? first : "'" + w + "'");
+    }
     if (code == "4013")
         return "implicit declaration of function " + first;
     if (code == "2146" || code == "2143") {

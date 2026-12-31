@@ -27,6 +27,8 @@ void set_environment_variable(const char* name, const std::string& value) { sete
 
 void remove_environment_variable(const char* name) { unsetenv(name); }
 
+void ignore_current_folder() {}
+
 bool matches(const std::string& pattern, const std::string& name) { return fnmatch(pattern.c_str(), name.c_str(), 0) == 0; }
 
 #else
@@ -119,6 +121,12 @@ void link_or_copy(const std::string& target, const std::string& link)
 void set_environment_variable(const char* name, const std::string& value) { _putenv_s(name, value.c_str()); }
 
 void remove_environment_variable(const char* name) { _putenv_s(name, ""); }
+
+void ignore_current_folder()
+{
+    SetDllDirectoryW(L"");
+    set_environment_variable("NoDefaultCurrentDirectoryInExePath", "1");
+}
 
 static bool matches_from(std::string_view p, std::string_view s)
 {

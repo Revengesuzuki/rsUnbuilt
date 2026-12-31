@@ -376,8 +376,8 @@ void add_silent(Lines& printed, const Lines& other, const Scan& s)
     for (size_t i = s.branches.size(); i-- > 0;) { // children come later
         const Branch& x = s.branches[i];
         for (int l : x.own) {
-            a[i] |= in(printed, l);
-            b[i] |= in(other, l);
+            a[i] |= char(in(printed, l));
+            b[i] |= char(in(other, l));
         }
         if (x.parent >= 0) {
             a[size_t(x.parent)] |= a[i];

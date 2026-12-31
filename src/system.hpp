@@ -34,5 +34,9 @@ void link_or_copy(const std::string& target, const std::string& link);
 void set_environment_variable(const char* name, const std::string& value);
 void remove_environment_variable(const char* name);
 
+// No DLL and no program is taken from the current folder, which is one of the
+// project. The compilers inherit that. Other systems do not look there.
+void ignore_current_folder();
+
 // *, ? and [a-z], where * also takes a "/"
 bool matches(const std::string& pattern, const std::string& name);
