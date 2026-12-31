@@ -140,8 +140,8 @@ again.
   changed: 14 were no options, among them processors, endianness, and defaults that a
   platform picks through a second macro (`platform_made` in `classify.cpp`). The
   README has the count for the next 60.
-- 0.9.0 was then run on 21 new projects and, after changes, on 16 more, the last two
-  lines of the table in the README. The rules that 0.9.0 had added at its end
+- 0.9.0 was then run on 21 new projects and, after changes, on 16 more, the fourth and
+  fifth line of the table in the README. The rules that 0.9.0 had added at its end
   (`generated`, `put_together`, `scripted`, `default_elsewhere`, `header_unasked`)
   decided about none of the 1,517 options. They hid nothing there, and they were no help
   either. What was new: a header that a script writes with one part for each
@@ -162,7 +162,7 @@ again.
 - 21 of those projects with Clang 18: 619 options under the same heading, 10 under another
   one. Two of the 10 were mistakes of ours, a function inside a function, which only GCC
   has, and members of a type without a name.
-- 0.10.0 on 15 new projects, the last line of the table in the README. Of its new rules only two
+- 0.10.0 on 15 new projects, the sixth line of the table in the README. Of its new rules only two
   decided about anything in these 722 options: the default that comes with a platform (two
   options in one project) and systems with a version in the name (one, `osf1`). Both were
   right. `find_parts`, `listed_by_script`, `banned`, values from a function of the build
@@ -176,6 +176,29 @@ again.
   there, and in few other files. Of 20 options with such a word 2 were parts of a library, in
   44 of 1,445 and 2 of 173 files. The 18 real ones had it in 2 of 272, 2 of 294, 2 of
   798 or 25 of 1,445 files and also in nearly all files. No limit separates them, so there is no rule.
+- 0.11.0 on 15 more, the last line of the table. Its three new rules decided about none of
+  the 420 options, neither with GCC nor with Clang: a program without them put all of them
+  under the same headings. They stay, they are right in the project that they come from.
+- The three wrong ones there: the version number of a library in another form
+  (`LIBRESSL_VERSION_NUMBER`, now in `version_name`), a function that is a macro unless
+  `DEBUG` is on (`candidates` offers `-DDEBUG` now), and a part of a library that is
+  kept without the rest, which is still wrong.
+- Three real ones stood under `errors in other code`. One was an argument.
+  `#define trace(...)` is empty without the option, so nobody compiles what the callers write
+  between the parentheses (`handed_over` in `try.cpp`). The first form of that rule took every
+  error in such a line and made a new wrong alarm out of a header for documentation, so
+  the missing name has to be in the argument itself. The other two were functions that
+  replace the usual one with other parameters than the header says (`replaces`).
+- The new rules on the 418 options of 42 known projects that do not compile alone: none of them
+  changed its heading. So they do no harm there, and they found nothing more either.
+- Should an option that takes away the only definition of a name be an alarm, when other
+  code still uses it? In one project nine such options are broken switches. We went through the
+  messages of the 52 options under `errors in other code` in 51 known projects. There it was
+  often a feature that the build system switches together with others, or a library
+  that the rest of the project needs whole. No sign tells the two apart, so there is no rule.
+- With Clang 18, 415 of the 420 options under the same heading and 5 under another one. In
+  three GCC 13 only warns where Clang stops. In two the name is missing in the argument of a macro
+  that the option defines: GCC names the line of the macro, Clang the line of the argument.
 - What is left of the 84 wrong ones, 18: a part of a library that is kept without the
   rest (5), system types and functions that no name gives away (7), and single cases.
 - What is left of the wrong alarms before that: a number type that every file has to be built with
@@ -183,7 +206,8 @@ again.
   a part of a user interface without the toolkit below it.
 - The list of options that are known to be broken, kept as a check, has grown from 71 to 109. All are
   found, and so are the 60 real ones of the last two groups. The list is not in this repository.
-  With the 36 real ones of the 15 projects it holds 205.
+  With the 36 real ones of the 15 projects after that it held 205, all found by
+  0.12.0, and with 22 from the last group it holds 227.
   Four of them were lost for a while to rules of 0.9.0 that said too much, which no
   test had shown.
 - Time on two cores, 0.2.0 and then 0.3.0: 9 min 36 s and 3 min 17 s for a
@@ -290,5 +314,6 @@ Name the program `rsunbuilt-VERSION-linux-x86_64`. Write one line into
 of `(export LC_ALL=C; cat CMakeLists.txt src/* | sha256sum)`. Commit, tag, and
 attach the file to the release. Do not change `src` between these steps.
 
-CI minutes are shared with other projects. Commits that do not need a run carry
-`[skip ci]`, the full run is started by hand.
+The repository is public and the workflows ask for GitHub's standard runners only, which are
+free then. Keep it that way. Commits that do not need a run carry `[skip ci]`, the full
+run with macOS is started by hand.

@@ -91,6 +91,8 @@ If another tool ships compiler-backed recording and merging before 10 January,
 - When an option brings a second definition of a name, the first one may stand behind a
   choice that is no option, made by a line in the source or by the configure script.
   `try` switches that off too. If both then compile, they are two ways to do one thing.
+- What a call hands to a macro that is empty without the option belongs to the option's
+  code. No job compiles it either.
 - A header in the build folder is changed in the copy like one of the project. The
   copy keeps both folders side by side, because commands may use `../`.
 - The release holds one program, static, for x86-64 Linux. `prebuilt.txt` ties
