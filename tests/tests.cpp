@@ -81,6 +81,14 @@ static void test_split()
 
 static void test_scan()
 {
+    // the first line behind the mark of UTF-8, and a file in UTF-16
+    CHECK(scan_source("\xEF\xBB\xBF#ifdef A\nint a;\n#endif\n").branches.size() == 1);
+    Sandbox u;
+    std::string wide = "\xFF\xFE", text;
+    for (char c : std::string("#ifdef A\r\nint a;\r\n#endif\r\n"))
+        (wide += c) += '\0';
+    u.write("wide.h", wide + std::string("\x3D\xD8\x00\xDE\xE7\x00", 6));
+    CHECK(read_file(slashes(u.dir / "wide.h"), text) && text == "\xEF\xBB\xBF#ifdef A\r\nint a;\r\n#endif\r\n\xF0\x9F\x98\x80\xC3\xA7");
     Scan s = scan_source("#if A \\\n && B // note\n"
                          "int a;\n"
                          "#  ifdef C /* x\n y */\n"
@@ -574,10 +582,13 @@ static void test_conditions()
     CHECK(first_way("(A ? 1 : 2) && B") == "B=1");
     CHECK(first_way("A < -1") == "A=-2");
     CHECK(first_way("A && A < 1") == "A=-1");
+    CHECK(first_way("A > 0x7fffffffffff") == "A=140737488355328"); // long has 32 bits on Windows
+    CHECK(first_way("A >= 0x80000000 && A < 0x80000001") == "A=2147483648");
+    CHECK(first_way("A == 0b101") == "A=5");
     CHECK(solve("A || B || C", true).size() == 3);
     CHECK(solve("", true).size() == 1);
     CHECK(solve("((((", true).size() == 1);
-    auto moved = [](const char* cond, std::map<std::string, long> values) {
+    auto moved = [](const char* cond, std::map<std::string, Value> values) {
         std::string out;
         for (auto& way : solve(cond, true, [&](const std::string& n) { return values.count(n) ? MacroState{true, values.at(n)} : MacroState{}; }))
             for (auto& n : way)
@@ -1282,6 +1293,15 @@ static void test_plan()
     CHECK(c.run({"record", "--job", "one", "-p", "build"}).code == 0);
     o = c.run({"plan", "one.rsu.json", "-p", "build"});
     CHECK(o.code == 0 && o.has("no job is missing"));
+
+    // NO_ZIP shuts FAST_ZIP out, in a file that has no branch of its own for NO_ZIP
+    Sandbox d;
+    d.write("zip.c", "#ifndef NO_ZIP\nint zip;\n#ifdef FAST_ZIP\nint fast;\n#endif\n#endif\nint z;\n");
+    d.write("main.c", "#ifdef NO_ZIP\nint none;\n#endif\nint m;\n");
+    d.database("build", {"zip.c", "main.c"}, "");
+    CHECK(d.run({"record", "--job", "one", "-p", "build"}).code == 0);
+    o = d.run({"plan", "one.rsu.json", "-p", "build"});
+    CHECK(o.code == 1 && o.has("2 more jobs would build 2 of 2 branches") && !o.has("in none of them"));
 }
 
 // What compilers and their helpers leave behind when nobody stops them.

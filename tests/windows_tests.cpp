@@ -389,8 +389,77 @@ static void test_interrupted()
     set_environment_variable("TMP", old);
 }
 
+// Broken, large and hostile input. The exit code is 0, 1 or 2, and nothing hangs.
+static void test_hostile()
+{
+    auto fine = [](const Sandbox::Out& o) { return o.code >= 0 && o.code <= 2; };
+    Sandbox b, other;
+    const std::string cl = "cl /nologo /c a.c";
+    b.write("a.c", "#ifdef X\nint x;\n#endif\nint a;\n");
+    for (const std::string& text : {std::string(), std::string("["), std::string("{}"), std::string("[1]"), std::string("[{}]"), std::string(100000, '['), std::string("[{\"file\": \"a.c\"}]"),
+                                    "[" + command(b, "", "a.c", "") + "]", "[" + command(b, "", "a.c", "\"") + "]", "[" + command(b, "not there", "a.c", cl) + "]",
+                                    "[" + command(b, "", "a.c", "cl @a.rsp") + "]", "[" + command(b, "", "a.c", "cl /c a.c " + std::string(40000, 'x')) + "]",
+                                    "[" + command(b, "", "a.c", "cmd.exe /c echo x > planted & cl /c a.c") + "]"}) {
+        b.write("a.rsp", "@a.rsp @a.rsp /c a.c");
+        b.write("build/compile_commands.json", text);
+        const auto o = b.run({"record", "--job", "bad", "-p", "build"});
+        CHECK(o.code == 2);
+        if (o.code != 2)
+            std::cerr << o.code << " for " << text.substr(0, 200) << "\n" << o.text;
+        CHECK(!fs::exists(b.dir / "planted"));
+    }
+    for (const char* name : {"C:/Windows/win.ini", "C:a.c", "//localhost/c$/a.c", "\\\\\\\\localhost\\\\c$\\\\a.c", "../a.c", "..\\\\a.c", "CON", "COM1", "x/NUL", "a.c:hidden"}) {
+        b.write("bad.rsu.json", std::string("{\"format\": 1, \"job\": \"a\", \"commands\": 1, \"files\": {\"") + name + "\": {\"hash\": \"1\", \"entered\": [1]}}, \"macros\": {}, \"complete\": true}");
+        CHECK(fine(b.run({"report", "bad.rsu.json"})));
+    }
+
+    // what sources can hold
+    b.write("empty.c", "");
+    b.write("zero.c", std::string("#ifdef X\nint x;\0\n#endif\nint z;\n", 33));
+    b.write("line.c", "#ifdef X\nint x;\n#endif\nint l; /*" + std::string(20000000, ' ') + "*/");
+    std::string deep, many = "#if 0\n";
+    for (int i = 0; i < 100; ++i)
+        deep += "#ifdef D" + std::to_string(i) + "\n";
+    for (int i = 0; i < 2000; ++i)
+        many += "#elif defined(M" + std::to_string(i) + ")\nint m;\n";
+    for (int i = 0; i < 100; ++i)
+        deep += "#endif\n";
+    b.write("deep.c", deep + "int d;\n");
+    b.write("many.c", many + "#endif\nint m;\n");
+    std::string wide = "\xFF\xFE";
+    for (char c : std::string("#ifdef WIDE\r\nint w = missing;\r\n#endif\r\nint u;\r\n"))
+        (wide += c) += '\0';
+    b.write("wide.c", wide);
+    b.write("mark.c", "\xEF\xBB\xBF#ifdef MARK\nint k;\n#endif\nint n;\n");
+    // a junction to itself and one that leads out of the project
+    other.write("out.h", "#ifdef OUTSIDE\nint o;\n#endif\n");
+    b.write("join.c", "#include \"loop/loop/out/out.h\"\nint j;\n");
+    for (auto& [name, to] : {std::pair("loop", b.dir), std::pair("out", other.dir)})
+        CHECK(run_process({slashes(fs::path(std::getenv("SystemRoot")) / "System32/cmd.exe"), "/c", "mklink", "/J", (b.dir / name).string(), to.string()}, slashes(b.dir), [](std::string_view) {}).status == 0);
+    const auto outside = all_files(other.dir);
+    std::string all = "[";
+    for (const char* f : {"empty.c", "zero.c", "line.c", "deep.c", "many.c", "wide.c", "mark.c", "join.c"})
+        all += (all.size() > 1 ? "," : "") + command(b, "", f, std::string("cl /nologo /c ") + f);
+    b.write("build/compile_commands.json", all + "]");
+    auto o = b.run({"record", "--job", "one", "-p", "build"});
+    CHECK(o.code == 0);
+    if (o.code)
+        std::cerr << o.text;
+    o = b.run({"report", "one.rsu.json"});
+    CHECK(o.code == 1 && o.has("WIDE  1 branch") && o.has("MARK  1 branch") && o.has("M7  1 branch") && o.has("D0  1 branch") && !o.has("OUTSIDE"));
+    o = b.run({"try", "one.rsu.json", "-p", "build", "--option", "WIDE", "--option", "MARK", "--option", "X"});
+    CHECK(o.code == 1 && o.has("wide.c:2: ") && o.has("MARK  (-DMARK, entered 1 of 1)"));
+    if (!o.has("wide.c:2: "))
+        std::cerr << o.text;
+    CHECK(all_files(other.dir) == outside);
+    for (const char* name : {"loop", "out"}) // the junction only
+        CHECK(RemoveDirectoryW((b.dir / name).c_str()));
+    CHECK(fs::exists(other.dir / "out.h"));
+}
+
 static void test_texts()
 {
+    CHECK(gnu_words("C1188: '#warning' requires '/std:clatest' or later", "").starts_with("#error"));
     CHECK(split_windows(R"(C:\x\cl.exe  /DA=\"x\" "/IC:\a b\\" /DB="1 2" "")") == (std::vector<std::string>{"C:\\x\\cl.exe", "/DA=\"x\"", "/IC:\\a b\\", "/DB=1 2", ""}));
     CHECK(gnu_place(R"(C:\x (1)\a.c(12): fatal error C1083: Cannot)") == R"(C:\x (1)\a.c:12:1: fatal error: C1083: Cannot)");
     CHECK(gnu_place("a.c(3,7): note: see declaration of 'p'") == "a.c:3:7: note: see declaration of 'p'");
@@ -415,6 +484,7 @@ int main(int argc, char** argv)
     }
     test_marks("cl", " \xc3\xbc\xc4\x9f");
     test_planted();
+    test_hostile();
     test_interrupted();
     if (failed)
         std::cerr << failed << " checks failed\n";
