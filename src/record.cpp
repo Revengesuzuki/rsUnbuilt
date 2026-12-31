@@ -10,6 +10,7 @@
 #include "system.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -133,6 +134,9 @@ int run_record(const RecordOptions& o)
         std::cerr << "  " << r.failures[i].first << ": " << r.failures[i].second << "\n";
     if (std::any_of(r.failures.begin(), r.failures.end(), [](auto& f) { return f.second.find("No such file") != f.second.npos || f.second.find("no such file") != f.second.npos || f.second.find("file not found") != f.second.npos; }))
         std::cerr << "Files are missing. Build the project first if it generates them.\n";
+    const char* const folders = std::getenv("INCLUDE");
+    if (on_windows && (!folders || !*folders) && std::any_of(r.failures.begin(), r.failures.end(), [](auto& f) { return f.second.find("C1083") != f.second.npos; }))
+        std::cerr << "INCLUDE is not set. cl.exe finds its headers with it, a developer command prompt sets it.\n";
     return 2;
 }
 

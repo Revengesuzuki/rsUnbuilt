@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
+#include <stdexcept>
 #include <string_view>
 
 namespace fs = std::filesystem;
@@ -370,7 +371,7 @@ void Project::load(const std::string& root)
         const fs::path& p = it->path();
         const std::string name = p.filename().string();
         if (it->is_directory(ec)) {
-            if (name[0] == '.' || fs::exists(p / "CMakeCache.txt", ec) || fs::exists(p / ".rsunbuilt-lock", ec)) // or a copy of ours
+            if (name[0] == '.' || is_link(p) || fs::exists(p / "CMakeCache.txt", ec) || fs::exists(p / ".rsunbuilt-lock", ec)) // or a copy of ours
                 it.disable_recursion_pending();
             continue;
         }
@@ -411,6 +412,8 @@ void Project::load(const std::string& root)
         if (builds)
             build.emplace_back(rel, std::move(text));
     }
+    if (ec) // half a project would give half an answer
+        throw std::runtime_error("cannot read all folders below " + root + ": " + ec.message());
 
     for (auto& t : configure)
         for (auto& w : identifiers(t))

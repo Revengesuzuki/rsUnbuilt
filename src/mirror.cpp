@@ -72,7 +72,10 @@ void Mirror::copy(const std::string& from, const std::string& to) const
     for (; !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
         const std::string p = slashes(it->path());
         const std::string twin = to + p.substr(from.size());
-        if (it->is_directory(ec) && !it->is_symlink(ec)) {
+        const bool link = is_link(it->path());
+        if (link)
+            it.disable_recursion_pending();
+        if (it->is_directory(ec) && !link) {
             // no compiler reads .git, and the project may hold the folder for temporary files
             if (it->path().filename() == ".git" || p == folder_.dir())
                 it.disable_recursion_pending();
@@ -81,10 +84,10 @@ void Mirror::copy(const std::string& from, const std::string& to) const
         } else {
             const std::string target = canonical_path(p, ec);
             if (!ec) { // a link to something else in the project leads to its copy
-                const std::string there = it->is_symlink() ? this->twin(target) : std::string();
+                const std::string there = link ? this->twin(target) : std::string();
                 if (!there.empty())
                     link_or_copy(there, twin);
-                else if (it->is_regular_file(ec) && !it->is_symlink(ec))
+                else if (it->is_regular_file(ec) && !link)
                     put_back(p);
                 else
                     link_or_copy(target, twin);
@@ -102,7 +105,7 @@ std::string Mirror::twin(const std::string& path) const
     return {};
 }
 
-bool Mirror::redefine(const std::string& file, int line, const std::string& macro, std::optional<long> value)
+bool Mirror::redefine(const std::string& file, int line, const std::string& macro, std::optional<Value> value)
 {
     const std::string copy = twin(file);
     std::string text;

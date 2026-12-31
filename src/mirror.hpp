@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Revengesuzuki
 #pragma once
 #include "compdb.hpp"
+#include "condition.hpp"
 #include "scratch.hpp"
 
 #include <map>
@@ -21,7 +22,7 @@ public:
     // Gives the macro another value in the line that defines it, nullopt takes
     // the definition out. The change lasts until reset. False if the line is
     // not a plain #define or #undef of the macro or the file is not in the copy.
-    bool redefine(const std::string& file, int line, const std::string& macro, std::optional<long> value);
+    bool redefine(const std::string& file, int line, const std::string& macro, std::optional<Value> value);
     void reset();
 
     Command inside(const Command& c) const;

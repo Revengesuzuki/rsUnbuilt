@@ -23,6 +23,12 @@ bool absolute_path(std::string_view p) { return !p.empty() && p[0] == '/'; }
 
 void link_or_copy(const std::string& target, const std::string& link) { fs::create_symlink(target, link); }
 
+bool is_link(const fs::path& p)
+{
+    std::error_code ec;
+    return fs::is_symlink(p, ec);
+}
+
 void set_environment_variable(const char* name, const std::string& value) { setenv(name, value.c_str(), 1); }
 
 void remove_environment_variable(const char* name) { unsetenv(name); }
@@ -109,13 +115,24 @@ void link_or_copy(const std::string& target, const std::string& link)
     if (links_allowed && CreateSymbolicLinkW(to.c_str(), native.c_str(), kind))
         return;
     if (folder)
-        throw std::runtime_error("cannot make a link to the folder " + target);
+        throw std::runtime_error("cannot make a link to the folder " + target + ", Windows allows links in its developer mode");
     // No source file is that large. What a build leaves behind can be.
     if (fs::file_size(from, ec) > (16u << 20) || ec)
         return;
     fs::copy_file(from, to, ec);
     if (!ec) // or the copy could not be removed
         SetFileAttributesW(to.c_str(), FILE_ATTRIBUTE_NORMAL);
+}
+
+bool is_link(const fs::path& p)
+{
+    WIN32_FIND_DATAW found{};
+    const HANDLE h = FindFirstFileW(p.c_str(), &found);
+    if (h == INVALID_HANDLE_VALUE)
+        return false;
+    FindClose(h);
+    // files that OneDrive has not fetched carry such a mark too, with another number
+    return (found.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) && (found.dwReserved0 == IO_REPARSE_TAG_SYMLINK || found.dwReserved0 == IO_REPARSE_TAG_MOUNT_POINT);
 }
 
 void set_environment_variable(const char* name, const std::string& value) { _putenv_s(name, value.c_str()); }

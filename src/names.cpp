@@ -328,7 +328,7 @@ const Site& Names::documented(const std::string& name)
             const size_t star = l.find_first_not_of(" \t"), last = l.find_last_not_of(" \t\r");
             const bool prototype = l[star] == '*' && l[last] == ';' && end < text.size() && text[end] == '(';
             // "define two locks, taken by A(n) and" may go on in the next line
-            const size_t before = b > 1 && size_t(line) > 1 && directive(s.lines[size_t(line) - 2]).empty() ? text.rfind('\n', b - 2) : text.npos;
+            const size_t before = b > 1 && size_t(line) > 1 && size_t(line) <= s.lines.size() + 1 && directive(s.lines[size_t(line) - 2]).empty() ? text.rfind('\n', b - 2) : text.npos;
             const bool above = before != text.npos && text.substr(before, b - before).find("define") != text.npos;
             if (prototype || above || l.find("define") != l.npos)
                 found = {f, line};

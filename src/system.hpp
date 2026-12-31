@@ -31,6 +31,9 @@ bool absolute_path(std::string_view p);
 extern bool links_allowed; // for the tests
 void link_or_copy(const std::string& target, const std::string& link);
 
+// A symbolic link, and on Windows also a junction.
+bool is_link(const std::filesystem::path& p);
+
 void set_environment_variable(const char* name, const std::string& value);
 void remove_environment_variable(const char* name);
 

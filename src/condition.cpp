@@ -13,7 +13,7 @@ bool holds(const Need& n, const MacroState& s)
         return s.defined == (n.op == Need::Defined);
     if (s.defined && !s.number)
         return false; // unknown, better ask for it
-    const long v = s.defined ? *s.number : 0;
+    const Value v = s.defined ? *s.number : 0;
     switch (n.op) {
     case Need::True: return v != 0;
     case Need::False: return v == 0;
@@ -31,7 +31,7 @@ namespace {
 
 struct Node {
     enum Type { Unknown, Number, Name, IsDefined, Not, And, Or, Compare, Arithmetic } type = Unknown;
-    long value = 0;
+    Value value = 0;
     std::string text; // the name, or the operator
     std::string whole; // the expression with a space between all parts
     std::unique_ptr<Node> a, b;
@@ -47,16 +47,16 @@ Tree make(Node::Type t, Tree a = nullptr, Tree b = nullptr)
     return n;
 }
 
-long compute(const std::string& op, long a, long b)
+Value compute(const std::string& op, Value a, Value b)
 {
-    const auto ua = static_cast<unsigned long>(a), ub = static_cast<unsigned long>(b);
-    if (op == "+") return long(ua + ub);
-    if (op == "-") return long(ua - ub);
-    if (op == "*") return long(ua * ub);
+    const auto ua = static_cast<unsigned long long>(a), ub = static_cast<unsigned long long>(b);
+    if (op == "+") return Value(ua + ub);
+    if (op == "-") return Value(ua - ub);
+    if (op == "*") return Value(ua * ub);
     if (op == "/") return b > 0 ? a / b : 0;
     if (op == "%") return b > 0 ? a % b : 0;
-    if (op == "<<") return b >= 0 && b < 63 ? long(ua << ub) : 0;
-    if (op == ">>") return b >= 0 && b < 63 ? long(ua >> ub) : 0;
+    if (op == "<<") return b >= 0 && b < 63 ? Value(ua << ub) : 0;
+    if (op == ">>") return b >= 0 && b < 63 ? Value(ua >> ub) : 0;
     if (op == "&") return a & b;
     if (op == "|") return a | b;
     return a ^ b;
@@ -194,7 +194,7 @@ private:
             Tree n = unary();
             if (n->type != Node::Number)
                 return make(Node::Unknown);
-            n->value = w == "-" ? long(0ul - static_cast<unsigned long>(n->value)) : w == "~" ? ~n->value : n->value;
+            n->value = w == "-" ? Value(0ull - static_cast<unsigned long long>(n->value)) : w == "~" ? ~n->value : n->value;
             return n;
         }
         if (w == "(") {
@@ -217,7 +217,8 @@ private:
             Tree n = make(Node::Number);
             std::string digits = w;
             digits.erase(std::remove(digits.begin(), digits.end(), '\''), digits.end());
-            n->value = long(std::strtoul(digits.c_str(), nullptr, 0));
+            const bool binary = digits[0] == '0' && digits.size() > 2 && (digits[1] == 'b' || digits[1] == 'B');
+            n->value = Value(std::strtoull(digits.c_str() + (binary ? 2 : 0), nullptr, binary ? 2 : 0));
             return n;
         }
         if (!is_word(w[0]))
@@ -241,7 +242,7 @@ Ways no_needs() { return Ways(1); }
 Ways just(Need n) { return Ways(1, {std::move(n)}); }
 
 // The value of an expression, nullopt if a part of it is unknown.
-std::optional<long> value_of(const Node& n, const MacroTable& now)
+std::optional<Value> value_of(const Node& n, const MacroTable& now)
 {
     if (n.type == Node::Unknown)
         return std::nullopt;
@@ -253,7 +254,7 @@ std::optional<long> value_of(const Node& n, const MacroTable& now)
             return s.defined;
         return s.defined ? s.number : 0;
     }
-    const std::optional<long> a = value_of(*n.a, now), b = n.b ? value_of(*n.b, now) : 0;
+    const std::optional<Value> a = value_of(*n.a, now), b = n.b ? value_of(*n.b, now) : 0;
     if (!a || !b)
         return std::nullopt;
     if (n.type == Node::Not) return !*a;
@@ -268,7 +269,7 @@ std::optional<long> value_of(const Node& n, const MacroTable& now)
     return *a >= *b;
 }
 
-void collect(const Node& n, std::vector<std::string>& names, std::vector<long>& numbers)
+void collect(const Node& n, std::vector<std::string>& names, std::vector<Value>& numbers)
 {
     if (n.type == Node::Name && std::find(names.begin(), names.end(), n.text) == names.end())
         names.push_back(n.text);
@@ -285,7 +286,7 @@ void collect(const Node& n, std::vector<std::string>& names, std::vector<long>& 
 Ways guess(const Node& n, bool want, const MacroTable& now)
 {
     std::vector<std::string> names;
-    std::vector<long> numbers;
+    std::vector<Value> numbers;
     collect(n, names, numbers);
     if (names.empty() || names.size() > 3 || numbers.size() > 4)
         return {{}};
@@ -296,21 +297,21 @@ Ways guess(const Node& n, bool want, const MacroTable& now)
     for (auto& name : names)
         if (const MacroState s = now(name); names.size() > 1 && s.defined && s.number)
             numbers.push_back(*s.number);
-    std::vector<long> tries = {1, 0, 2, 3};
-    for (long a : numbers) {
+    std::vector<Value> tries = {1, 0, 2, 3};
+    for (Value a : numbers) {
         for (const char* op : {"+", "-", "*", "/", "<<"})
-            for (long b : numbers)
-                for (long d : {0l, 1l, -1l})
+            for (Value b : numbers)
+                for (Value d : {Value(0), Value(1), Value(-1)})
                     tries.push_back(compute("+", compute(op, a, b), d));
-        for (long d : {0l, 1l, -1l})
+        for (Value d : {Value(0), Value(1), Value(-1)})
             tries.push_back(compute("+", a, d));
         tries.push_back(compute("<<", 1, a));
     }
     tries.push_back(-1);
-    std::stable_sort(tries.begin() + 4, tries.end(), [](long a, long b) { return (a < 0) != (b < 0) ? a >= 0 : a >= 0 ? a < b : a > b; });
+    std::stable_sort(tries.begin() + 4, tries.end(), [](Value a, Value b) { return (a < 0) != (b < 0) ? a >= 0 : a >= 0 ? a < b : a > b; });
     Ways out;
     for (auto& name : names)
-        for (long t : tries) {
+        for (Value t : tries) {
             const auto v = value_of(n, [&](const std::string& m) { return m == name ? MacroState{true, t} : now(m); });
             if (v && (*v != 0) == want) {
                 out.push_back({Need{name, Need::Eq, t}});
@@ -323,7 +324,7 @@ Ways guess(const Node& n, bool want, const MacroTable& now)
 Ways ways(const Node& n, bool want, const MacroTable& now, bool unclear)
 {
     const Ways anything = unclear ? just({n.whole, Need::Unclear, want}) : no_needs();
-    auto one = [](const std::string& name, Need::Op op, long v = 0) { return Ways{{Need{name, op, v}}}; };
+    auto one = [](const std::string& name, Need::Op op, Value v = 0) { return Ways{{Need{name, op, v}}}; };
     auto either = [](Ways a, const Ways& b) {
         for (auto& w : b)
             if (a.size() < most_ways)
@@ -429,17 +430,17 @@ bool settle(const std::vector<Need>& needs, Settings& out)
             continue;
         }
         const bool must = std::any_of(list.begin(), list.end(), [](const Need& n) { return n.op == Need::Defined; });
-        std::vector<std::optional<long>> tries;
+        std::vector<std::optional<Value>> tries;
         if (!must)
             tries.push_back(std::nullopt);
-        for (long v : {1l, 0l})
+        for (Value v : {Value(1), Value(0)})
             tries.push_back(v);
         for (auto& n : list)
             if (n.op >= Need::Eq)
-                for (long d : {0l, 1l, -1l})
-                    tries.push_back(long(static_cast<unsigned long>(n.value) + static_cast<unsigned long>(d)));
+                for (Value d : {Value(0), Value(1), Value(-1)})
+                    tries.push_back(Value(static_cast<unsigned long long>(n.value) + static_cast<unsigned long long>(d)));
         tries.push_back(-1); // X && X < 1
-        auto fits = [&](const std::optional<long>& v) {
+        auto fits = [&](const std::optional<Value>& v) {
             return std::all_of(list.begin(), list.end(), [&](const Need& n) { return holds(n, {v.has_value(), v}); });
         };
         auto it = std::find_if(tries.begin(), tries.end(), fits);
@@ -465,11 +466,11 @@ MacroState macro_state(const std::map<std::string, std::string>& bodies, const s
         if (t.empty())
             return {true, std::nullopt};
         char* end = nullptr;
-        const long v = long(std::strtoul(t.c_str(), &end, 0));
+        const Value v = Value(std::strtoull(t.c_str(), &end, 0));
         while (*end == 'u' || *end == 'U' || *end == 'l' || *end == 'L')
             ++end;
         if (std::isdigit(static_cast<unsigned char>(t[0])) || t[0] == '-')
-            return {true, *end ? std::nullopt : std::optional<long>(v)};
+            return {true, *end ? std::nullopt : std::optional<Value>(v)};
         if (!std::all_of(t.begin(), t.end(), is_word))
             return {true, std::nullopt};
         n = t;

@@ -273,6 +273,8 @@ std::string gnu_words(const std::string& text, const std::string& source)
         const size_t at = t.find_first_not_of(" :", 6);
         return "#error " + (at == t.npos ? std::string() : t.substr(at));
     }
+    if (code == "1188") // #warning ends the compile without /std:clatest
+        return "#error that is a #warning, " + t;
     if (q.empty())
         return code == "4430" ? "type specifier missing, defaults to 'int'" : code == "2338" || code == "7525" || code == "2607" ? "static assertion failed: " + t : t;
     if (code == "2065")

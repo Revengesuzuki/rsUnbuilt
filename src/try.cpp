@@ -507,7 +507,7 @@ private:
         if (entered_.empty()) { // the plain way, whatever the condition says
             Settings all;
             for (auto& n : option_names())
-                all[n] = g_.off ? std::optional<long>(0) : std::optional<long>(1);
+                all[n] = g_.off ? std::optional<Value>(0) : std::optional<Value>(1);
             go(all);
         }
         if (entered_.empty()) {
@@ -1091,7 +1091,7 @@ private:
         return !where.empty();
     }
     std::string changes_; // what the copy holds
-    std::vector<std::pair<Site, std::pair<std::string, std::optional<long>>>> redefined_;
+    std::vector<std::pair<Site, std::pair<std::string, std::optional<Value>>>> redefined_;
 
     static bool header(const std::string& file)
     {
@@ -1128,7 +1128,7 @@ private:
         });
     }
 
-    bool redefine(const std::string& file, int line, const std::string& macro, std::optional<long> value, std::set<std::string>& where)
+    bool redefine(const std::string& file, int line, const std::string& macro, std::optional<Value> value, std::set<std::string>& where)
     {
         borrow();
         if (!mirror_->redefine(file, line, macro, value))
@@ -2192,7 +2192,7 @@ private:
                         continue;
                     if (asks_only(x, ids[0]) && holds({ids[0], Need::Defined, 0}, now(ids[0])) && !holds({ids[0], Need::Eq, 0}, now(ids[0]))
                         && f_.a.project.macro_kind(ids[0], f_.a.origins, false) == Kind::Option)
-                        out[ids[0]] = f_.a.project.has_default(ids[0]) ? std::optional<long>(0) : std::nullopt;
+                        out[ids[0]] = f_.a.project.has_default(ids[0]) ? std::optional<Value>(0) : std::nullopt;
                 }
             }
         return out;
@@ -2656,14 +2656,22 @@ public:
                     alone[job.ways.back()] = all.failures[0].second;
                 continue;
             }
+            // one option can shut the branch of another, in a file that was not looked at for it
+            const size_t before = witnesses_.size();
+            std::map<const Way*, std::string> closed;
+            for (auto* x : job.ways)
+                for (const Place* p : x->places)
+                    if (!all.places.count(at(p)) && !open.count(at(p))) {
+                        closed[x] = p->file + ":" + std::to_string(p->line) + ": closed when all files are looked at";
+                        witnesses_.insert(x->commands.begin(), x->commands.end());
+                    }
+            if (witnesses_.size() != before)
+                continue;
+            alone.insert(closed.begin(), closed.end()); // or the same job would come again
             for (const Place* p : all.places)
                 if (open.insert(p).second)
                     job.places.insert(p);
             job.changes = std::move(all.changes);
-            for (auto* x : job.ways) // or the same job would come again
-                for (const Place* p : x->places)
-                    if (!open.count(at(p)))
-                        alone[x] = p->file + ":" + std::to_string(p->line) + ": closed when all files are looked at";
             std::erase_if(left, [&](const Way* x) {
                 return alone.count(x) || std::all_of(x->places.begin(), x->places.end(), [&](const Place* p) { return open.count(at(p)) != 0; });
             });
