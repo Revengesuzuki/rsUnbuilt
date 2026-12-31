@@ -68,18 +68,19 @@ What is left for 2.0.0:
 - [x] both test programs pass on `windows-latest` with `cl.exe`, `clang-cl`, GCC and Clang
 - [x] real projects on Windows, 22 of them: `record` with `cl.exe` and `clang-cl` against each other,
       every alarm of `try` read, the files of all jobs of `plan` compiled
-- [ ] both groups again with the changed program. 5 of 6 parts are read, 35 projects: 3 alarms, 2 of them
-      wrong (arrays of computed length, recognised now), no branch that `plan` found closed at the end, nothing
-      changed in any project. The part with the numbers 2, 8, 14, 20, 26, 32 and 38 is left
+- [x] both groups again with the changed program: 40 projects, 637 options, 2 alarms, both real, 63 jobs
+      without a file that fails, and nothing changed in any project
 - [x] broken, large and hostile input: `test_hostile` in `windows_tests.cpp`, and
       `tests/hostile.py` to its end with GCC and Clang, 1,179 runs each
 - [x] `ci.yml` with macOS, the Windows job, the action on Windows and the exit codes
 - [ ] the example project with a Windows job
-- [ ] the numbers of `plan` in the README. Of the first 13 Linux projects compared, one plan is
-      different: 2 jobs with 20 branches, 1 job with 19 before
-- [ ] the 227 broken options again. The projects take more than four hours to build on two cores.
-      1.0.1 and this branch gave the same records and the same `try` in 19 projects on Linux
+- [ ] the numbers of `plan` in the README, with the jobs built. 1.0.1 and this branch on 29 Linux projects:
+      the same records and the same `try` in all, and 5 other plans, all with more branches. The
+      new program finds 46 jobs for 1,124 of 1,892 branches there, most of these jobs are not built yet
+- [ ] the 227 broken options again. 90 options of 16 projects were tried and 88 are found, 1.0.1 gives the
+      same answer for every one. 2 more are gone from their projects
 - [x] a reading of `condition`, `names`, `classify` and `report`
+- [ ] a check of everything that finds nothing. The one of 31 December found a mistake, which is corrected
 - [ ] remove `spike.py`, `spike.yml` and `trial.yml` from the branch before it is merged
 
 3.0.0 is not chosen. First in line: the linker. 8 of the 36 jobs that `plan` named on Linux did not

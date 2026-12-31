@@ -402,6 +402,8 @@ or something that follows from it.
   DLL in the build folder showed both.
 - `long` has 32 bits there, so the values in an `#if` are `long long` (`Value`).
 - A junction is a link that `std::filesystem` does not call one (`is_link` in `system.cpp`).
+- `cl.exe` names the standard that it wants, "requires at least '/std:clatest'". `newer_standard` in
+  `try.cpp` takes that one.
 - `#warning` ends a compile with C1188 unless `/std:clatest` is on.
 - In a workflow the environment of `vcvars64.bat` ends with its step. `action.yml` asks
   `vswhere` again when `INCLUDE` is empty.

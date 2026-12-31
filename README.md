@@ -202,10 +202,12 @@ The real ones use something
 that the project has renamed, removed or never included, or hold a plain typing
 mistake. Your project may well hold a pattern that we have not met yet.
 
-With `cl.exe` we ran it on 22 C and C++ projects with 226 never-built options, one build of each.
-`try` raised 3 alarms. Two are real and one was wrong, a `#warning`, which `cl.exe` takes for an error. That
-one is recognised now. `plan` named 35 jobs that need nothing but flags, and every
-file compiled with them. `clang-cl` entered other branches than `cl.exe` only where the code asks for the compiler.
+With `cl.exe` we ran it on 40 C and C++ projects with 637 never-built options, one build of each.
+`try` raises 2 alarms there and both are real. The runs before that raised four more, and we changed
+the program after each: a `#warning`, which `cl.exe` takes for an error, two arrays whose length is
+computed, which it does not have, and a label at the end of a block, which needs C23. `plan`
+named 63 jobs that need nothing but flags, and every C and C++ file compiled with them. `clang-cl` entered
+other branches than `cl.exe` only where the code asks for the compiler.
 
 GCC and Clang mostly agree. In 84 of these projects 3,137 options ended under the same
 heading with both and 59 under another one, half of those in one library.
