@@ -27,3 +27,8 @@ struct Command {
 std::vector<Command> load_commands(const std::string& path, const std::function<std::string()>& cache = {});
 
 std::vector<std::string> split_command(const std::string& s);
+
+// Options that write a file, whatever the compiler is asked to do.
+bool writes(const std::string& a);
+// The same, and the name of the file is the next argument.
+bool writes_next(const std::string& a);

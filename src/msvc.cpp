@@ -100,6 +100,14 @@ std::vector<std::string> plain_cl_args(const std::vector<std::string>& in, std::
                 break;
             continue;
         }
+        if (a == "-Xclang" && i + 1 < in.size()) { // the two belong together
+            const std::string& p = in[++i];
+            if (writes_next(p))
+                i += 2;
+            else if (!writes(p) && p != "-S" && !starts(p, "-W"))
+                out.push_back(a), out.push_back(p);
+            continue;
+        }
         if (a == "-W4" || a == "-Wall" || a == "-w" || starts(a, "-WX") || (starts(a, "-W") && a.size() > 2 && a != "-WL" && !starts(a, "-Wp")) || (starts(a, "-w") && a.size() > 3 && std::isdigit(static_cast<unsigned char>(a.back())))) {
             warnings.push_back(a);
             continue;
@@ -121,8 +129,14 @@ std::vector<std::string> plain_cl_args(const std::vector<std::string>& in, std::
             drop |= a == p;
         if (a == "-o")
             ++i;
-        for (const char* p : {"-clang:-M", "-clang:-o", "-clang:-save", "-clang:-ftime-trace", "-clang:-fprofile", "-clang:-fcoverage", "-clang:-serialize", "-clang:-Wp,-M", "-MJ"})
+        for (const char* p : {"-clang:-M", "-clang:-o", "-clang:-save", "-clang:-fprofile", "-clang:-fcoverage", "-clang:-Wp,-M", "-MJ"})
             drop |= starts(a, p);
+        if (starts(a, "-clang:")) {
+            const std::string x = a.substr(7);
+            if (writes_next(x) && i + 1 < in.size() && (starts(in[i + 1], "/clang:") || starts(in[i + 1], "-clang:"))) // /clang:-MF /clang:x.d
+                ++i;
+            drop |= writes(x) || writes_next(x);
+        }
         if (!drop)
             out.push_back(a);
     }

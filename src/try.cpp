@@ -2389,9 +2389,13 @@ private:
         const Flags flags = to_flags(s);
         for (size_t i : chosen_) {
             const Command c = command(i, !l.where.empty());
-            if (compile(c, flags, f_.root, f_.bases[i].strict).empty())
+            const auto errors = compile(c, flags, f_.root, f_.bases[i].strict);
+            if (errors.empty())
                 continue;
-            const std::string std = c.style == Style::Gnu ? cplusplus(c) ? "-std=gnu++20" : "-std=gnu17" : cplusplus(c) ? "-std:c++20" : "-std:c17";
+            std::string std = c.style == Style::Gnu ? cplusplus(c) ? "-std=gnu++20" : "-std=gnu17" : cplusplus(c) ? "-std:c++20" : "-std:c17";
+            for (auto& e : errors) // requires at least '/std:clatest'
+                if (const size_t at = e.text.find("requires at least '/std:"); at != e.text.npos)
+                    std = "-" + e.text.substr(at + 20, e.text.find('\'', at + 20) - at - 20);
             Flags more = flags;
             more.push_back(std);
             if (!compile(c, more, f_.root, f_.bases[i].strict).empty())

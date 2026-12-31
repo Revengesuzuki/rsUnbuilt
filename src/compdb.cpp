@@ -54,6 +54,30 @@ std::vector<std::string> split_command(const std::string& s)
     return out;
 }
 
+static bool starts(const std::string& s, const char* p) { return s.rfind(p, 0) == 0; }
+
+bool writes(const std::string& a)
+{
+    for (const char* p : {"-ftime-trace", "-fstack-usage", "-fcallgraph-info", "-fdump-", "-save-stats", "--save-stats", "-ftest-coverage", "-fprofile-arcs",
+                          "-fdiagnostics-format=", "-fdiagnostics-add-output=", "-fdiagnostics-set-output=", "-fdeps-", "--output=", "-time=",
+                          "--write-", "--dependencies", "--user-dependencies", "-stats-file=", "-fproc-stat-report", "-gen-reproducer",
+                          "-aux-info=", "--dump", "-fopt-info", "-emit-", "--emit-", "-fcrash-diagnostics-dir",
+                          "-fixit", "-rewrite-", "-objcmt-", "-ccc-arcmt-modify", "-arcmt-"}) // Clang writes into the sources itself with these
+        if (starts(a, p))
+            return true;
+    return a == "--coverage" || a == "-coverage";
+}
+
+// -da and its like, one letter for each dump of GCC. It finds an "a" in -dynamic too.
+static bool dumps(const std::string& a) { return a.size() > 2 && starts(a, "-d") && a.find('=') == a.npos && !starts(a, "-dump"); }
+
+bool writes_next(const std::string& a)
+{
+    static const std::set<std::string> all = {"-o", "--output", "-MF", "-MT", "-MQ", "-MJ", "-dependency-file", "-dependency-dot", "-header-include-file", "-stack-usage-file",
+                                              "-serialize-diagnostics", "--serialize-diagnostics", "-serialize-diagnostic-file", "-index-store-path", "-index-unit-output-path", "-ccc-objcmt-migrate", "-ccc-arcmt-migrate", "-main-file-name", "-aux-info", "-gen-cdb-fragment-path", "-diagnostic-log-file"};
+    return all.count(a) != 0;
+}
+
 namespace {
 
 constexpr size_t most_args = 100000; // files that name each other could go on for ever
@@ -85,8 +109,6 @@ bool expand_responses(std::vector<std::string>& args, const std::string& dir, bo
     return !found || (depth < 8 && expand_responses(args, dir, windows, depth + 1));
 }
 
-bool starts(const std::string& s, const char* p) { return s.rfind(p, 0) == 0; }
-
 bool fortran(std::string ext)
 {
     std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char x) { return char(std::tolower(x)); });
@@ -114,25 +136,6 @@ void drop_launcher(std::vector<std::string>& args)
         while (i + 1 < args.size() && assigns(args[i])) // ccache max_size=5G g++
             args.erase(args.begin() + long(i));
     }
-}
-
-// Options that write a file, whatever the compiler is asked to do.
-bool writes(const std::string& a)
-{
-    for (const char* p : {"-ftime-trace", "-fstack-usage", "-fcallgraph-info", "-fdump-", "-save-stats", "--save-stats", "-ftest-coverage", "-fprofile-arcs",
-                          "-fdiagnostics-format=", "-fdiagnostics-add-output=", "-fdiagnostics-set-output=", "-fdeps-", "--output=", "-time=",
-                          "--write-", "--dependencies", "--user-dependencies", "-stats-file=", "-fproc-stat-report", "-gen-reproducer"})
-        if (starts(a, p))
-            return true;
-    return a == "--coverage" || a == "-coverage";
-}
-
-// The same, and the name of the file is the next argument.
-bool writes_next(const std::string& a)
-{
-    static const std::set<std::string> all = {"-o", "--output", "-MF", "-MT", "-MQ", "-MJ", "-dependency-file", "-dependency-dot", "-header-include-file", "-stack-usage-file",
-                                              "-serialize-diagnostics", "--serialize-diagnostics", "-main-file-name", "-aux-info", "-gen-cdb-fragment-path", "-diagnostic-log-file"};
-    return all.count(a) != 0;
 }
 
 // -Wp,-DX,-MD,x.d without the part that writes x.d
@@ -171,7 +174,7 @@ std::vector<std::string> plain_args(const std::vector<std::string>& in, const st
             continue;
         }
         if (a == "-Xclang" && i + 1 < in.size() && (writes_next(in[i + 1]) || writes(in[i + 1]))) {
-            i += writes_next(in[i + 1]) ? 3 : 1; // -Xclang -dependency-dot -Xclang x.dot
+            i += writes_next(in[i + 1]) ? 3 : 1; // -Xclang -dependency-dot -Xclang x.dot, or -emit-pch of CMake
             continue;
         }
         if (a == "-Xassembler") {
@@ -196,12 +199,12 @@ std::vector<std::string> plain_args(const std::vector<std::string>& in, const st
             i += 3;
             continue;
         }
-        // CMake with Clang: the command that makes the precompiled header. It would not preprocess.
-        if (a == "-Xclang" && i + 1 < in.size() && in[i + 1] == "-emit-pch") {
-            ++i;
+        if (a == "-Xclang" && i + 1 < in.size()) { // the two belong together
+            if (++i; in[i] != "-S" && !starts(in[i], "-W"))
+                out.push_back(a), out.push_back(in[i]);
             continue;
         }
-        if (writes(a) || a == "--" || a == "--precompile" || a == "-fpch-preprocess")
+        if (writes(a) || (!cc1 && dumps(a)) || a == "--" || a == "--precompile" || a == "-fpch-preprocess")
             continue;
         std::error_code ec; // see expand_responses
         if (starts(a, "-fmodule-mapper=") && a.ends_with(".modmap") && !fs::exists(fs::path(dir) / a.substr(16), ec))
