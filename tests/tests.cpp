@@ -265,7 +265,8 @@ static void test_rule()
             "#ifdef apollo\nint d9;\n#endif\n#ifdef R_SWIG\nint e1;\n#endif\n#ifdef LIB__UNIX__\nint e2;\n#endif\n" // 144, 147, 150
             "#ifdef DOC_HIDDEN\nint e3;\n#endif\n#ifdef LIB_M68K\nint e4;\n#endif\n" // 153, 156
             "#ifdef SH4\nint e5;\n#endif\n#if SYS_SunOS\nint e6;\n#endif\n#ifdef KERNEL\nint e7;\n#endif\n" // 159, 162, 165
-            "#ifdef IBMPC\nint e8;\n#endif\n#ifdef USE_KERNEL_TIMER\nint e9;\n#endif\n"); // 168, 171
+            "#ifdef IBMPC\nint e8;\n#endif\n#ifdef USE_KERNEL_TIMER\nint e9;\n#endif\n" // 168, 171
+            "#ifdef TLSLIB_VERSION_NUMBER\nint f1;\n#endif\n"); // 174
     b.write("doc/Doxyfile.in", "INPUT = .\nPREDEFINED = LOUD \\\n  \"DOC_HIDDEN\"\n");
     std::string parts = "#ifdef NOISE\nint noise;\n#endif\n"; // a script wrote them
     for (std::string w : {"cat", "cp", "ls", "mv", "rm", "tr", "wc", "dd", "du", "df", "id"}) {
@@ -314,6 +315,7 @@ static void test_rule()
     CHECK(at(153).kind == Kind::Docs);
     CHECK(at(141).kind == Kind::Option);
     CHECK(at(171).kind == Kind::Option);
+    CHECK(at(174).kind == Kind::External);
     const Scan& h = p.sources.at("parts.h");
     CHECK(p.judge(h, 0, {}, {}, {}).kind == Kind::Option);
     CHECK(p.judge(h, h.branches.size() - 1, {}, {}, {}).kind == Kind::Derived);
@@ -1121,6 +1123,31 @@ static void test_other_choice()
     CHECK(second < o.text.find("  OWN_HISTORY  (") && second < o.text.find("  BY_WORDS  (") && second < o.text.find("  OLD_BETA  ("));
 }
 
+// The option's code gets what the lines around it hand over, or it replaces a
+// function that they know in another form.
+static void test_next_to_the_option()
+{
+    Sandbox b;
+    b.write("trace.c", "struct pack { int length; };\n#ifdef TRACE_READ\nvoid trace(const char* f, int n) { (void)f; (void)n; }\n#else\n#define trace(...)\n#endif\n"
+                       "int size(struct pack* p)\n{\n    trace(\"size\",\n          p->size);\n    return p->length;\n}\n");
+    // the caller's mistake has nothing to do with the macro
+    b.write("other.c", "#ifdef SMALL\n#define note(x) (void)(x)\n#else\n#define note(x)\nint big;\n#endif\nint other(void)\n{\n    note(1); return big;\n}\n");
+    b.write("list.h", "unsigned count(const int* l);\n");
+    b.write("list.c", "#include \"list.h\"\n#ifdef LINKED_LIST\nunsigned count(int* l)\n{\n    return l != 0;\n}\n#else\nunsigned count(const int* l)\n{\n    return l == 0;\n}\n#endif\n");
+    // a macro takes the place of the function unless DEBUG is on
+    b.write("uri.h", "#ifdef DEBUG\nvoid show(int* u);\n#else\n#define show(u) \\\n    do { \\\n    } while (0)\n#endif\n");
+    b.write("uri.c", "#include \"uri.h\"\n#ifdef DEBUG_URI\nvoid show(int* u)\n{\n    *u = 0;\n}\n#endif\nint uri;\n");
+    b.database("one", {"trace.c", "other.c", "list.c", "uri.c"}, "", std::string(CXX).find("clang") != std::string::npos ? "clang" : "gcc");
+    CHECK(b.run({"record", "-p", "one", "--job", "one"}).code == 0);
+    auto o = b.run({"try", "one.rsu.json", "-p", "one"});
+    const size_t broken = o.text.find("DOES NOT COMPILE, errors inside"), second = o.text.find("needs a second option"), other = o.text.find("errors in other code");
+    CHECK(o.has("inside code that no job builds: 2"));
+    CHECK(broken < o.text.find("  TRACE_READ  (") && o.text.find("  TRACE_READ  (") < second);
+    CHECK(broken < o.text.find("  LINKED_LIST  (") && o.text.find("  LINKED_LIST  (") < second);
+    CHECK(o.has("  DEBUG_URI  (-DDEBUG_URI with -DDEBUG,"));
+    CHECK(other < o.text.find("  SMALL  (") && o.has("  SMALL  ("));
+}
+
 int main()
 {
     test_json();
@@ -1147,6 +1174,7 @@ int main()
     test_build_next_door();
     test_line_directive();
     test_other_choice();
+    test_next_to_the_option();
     if (failed)
         std::cerr << failed << " checks failed\n";
     return failed != 0;
