@@ -262,7 +262,7 @@ void add_builtin(const Command& c, OutputReader& r, bool definitions)
     bool language = false;
     for (size_t i = 0; i < c.args.size(); ++i) {
         const std::string& a = c.args[i];
-        if (a == "-D" || a == "-include" || a == "-include-pch" || a == "-I" || a == "-isystem" || a == "-iquote" || a == "-MF")
+        if (a == "-D" || a == "-include" || a == "-imacros" || a == "-include-pch" || a == "-I" || a == "-isystem" || a == "-iquote" || a == "-MF")
             ++i;
         else if (a.rfind("-D", 0) != 0 && a.rfind("-I", 0) != 0 && real_path(c, a) != real_path(c, c.file))
             args.push_back(a);
