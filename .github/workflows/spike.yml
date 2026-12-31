@@ -32,5 +32,10 @@ jobs:
           cmake --build build > build.log
           echo ===== clang++
           build\rsu_tests.exe
-          echo windows tests %A% g++ %B% clang++ %errorlevel%
-          if not "%A%%B%%errorlevel%"=="000" exit /b 1
+          set C=%errorlevel%
+          echo ===== the program made with g++
+          cmake -S . -B made -G Ninja -DCMAKE_CXX_COMPILER=g++ > cmake.log || type cmake.log
+          cmake --build made > build.log || type build.log
+          made\rsu_windows_tests.exe
+          echo windows tests %A% g++ %B% clang++ %C% made with g++ %errorlevel%
+          if not "%A%%B%%C%%errorlevel%"=="0000" exit /b 1
