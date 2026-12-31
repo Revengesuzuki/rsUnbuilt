@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Revengesuzuki
 #include "preprocess.hpp"
+#include "msvc.hpp"
 #include "process.hpp"
 #include "scan.hpp"
+#include "system.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -19,6 +21,8 @@ namespace fs = std::filesystem;
 
 namespace {
 
+bool starts(const std::string& s, const char* p) { return s.rfind(p, 0) == 0; }
+
 void mark(Lines& l, size_t n)
 {
     if (n > 20000000) // #line 2147483647, no file is that long
@@ -26,6 +30,19 @@ void mark(Lines& l, size_t n)
     if (l.size() <= n)
         l.resize(n + 64);
     l[n] = true;
+}
+
+const Scan& scan_of(const std::string& file)
+{
+    static std::mutex lock;
+    static std::map<std::string, Scan> all;
+    std::lock_guard l(lock);
+    const auto it = all.find(file);
+    if (it != all.end())
+        return it->second;
+    std::string text;
+    read_file(file, text);
+    return all.emplace(file, scan_source(text)).first->second;
 }
 
 // Follows the line markers in preprocessed text and notes which project lines came through.
@@ -110,6 +127,28 @@ private:
         return open;
     }
 
+    // cl.exe: #line 12 "path", and the marks that the copy of the project has.
+    // Only the marks say which file it is, a #line of the project looks the same.
+    bool from_cl(std::string_view l)
+    {
+        std::string file;
+        int branch = 0;
+        if (read_mark(l, file, branch)) {
+            const std::string path = root_ + "/" + file;
+            const Scan& s = scan_of(path);
+            for (const Branch& b : s.branches)
+                if (b.line == branch)
+                    for (int own : b.own)
+                        mark(files[file], size_t(own));
+            files[file];
+            return true; // a #line follows
+        }
+        if (l.size() < 9 || l.substr(0, 6) != "#line ")
+            return false;
+        const std::string as_gcc = "# " + std::string(l.substr(6));
+        return marker(as_gcc);
+    }
+
     // # 12 "path" 2 3
     bool marker(std::string_view l)
     {
@@ -136,7 +175,7 @@ private:
             path += l[i++];
         }
         const std::string_view flags = l.substr(std::min(i + 1, l.size()));
-        if (really_in(path, flags.starts_with(" 1"), flags.starts_with(" 2"))) {
+        if (command_->style == Style::Cl || really_in(path, flags.starts_with(" 1"), flags.starts_with(" 2"))) {
             auto [it, fresh] = places_.try_emplace(path);
             if (fresh)
                 it->second = place(path);
@@ -183,6 +222,8 @@ private:
         std::string s = real_path(*command_, path);
         if (!fs::is_regular_file(s, ec))
             return {nullptr, FromOutside, s};
+        if (s == command_->empty)
+            return {nullptr, FromCompiler, {}};
         if (!build_.empty() && s.rfind(build_ + "/", 0) == 0)
             return {nullptr, FromProject, s}; // generated, the folder can stand next to the project
         if (s.rfind(root_ + "/", 0) != 0)
@@ -192,7 +233,7 @@ private:
 
     void line(std::string_view l)
     {
-        if (marker(l))
+        if (command_->style == Style::Cl ? from_cl(l) : marker(l))
             return;
         size_t i = 0;
         while (i < l.size() && (l[i] == ' ' || l[i] == '\t' || l[i] == '\r'))
@@ -254,6 +295,7 @@ void add_command_line(const std::vector<std::string>& args, OutputReader& r, boo
 
 // Clang leaves its own macros out with -fdirectives-only. They are the same for
 // every file with the same switches, so few extra runs are needed.
+// cl.exe names its own only when it is asked with /PD, at the end of the text.
 void add_builtin(const Command& c, OutputReader& r, bool definitions)
 {
     if (std::any_of(r.macros.begin(), r.macros.end(), [](auto& m) { return m.second & FromCompiler; }))
@@ -262,6 +304,8 @@ void add_builtin(const Command& c, OutputReader& r, bool definitions)
     bool language = false;
     for (size_t i = 0; i < c.args.size(); ++i) {
         const std::string& a = c.args[i];
+        if (c.style == Style::Cl && (starts(a, "-FI") || starts(a, "-Tc") || starts(a, "-Tp") || starts(a, "-external:I") || starts(a, "-AI") || starts(a, "-FU")))
+            continue;
         if (a == "-D" || a == "-include" || a == "-include-pch" || a == "-I" || a == "-isystem" || a == "-iquote" || a == "-MF")
             ++i;
         else if (a.rfind("-D", 0) != 0 && a.rfind("-I", 0) != 0 && real_path(c, a) != real_path(c, c.file))
@@ -269,11 +313,20 @@ void add_builtin(const Command& c, OutputReader& r, bool definitions)
         language |= a.rfind("-x", 0) == 0;
     }
     const std::string ext = fs::path(c.file).extension().string();
-    if (!language)
+    if (c.style == Style::Cl) {
+        std::erase_if(args, [](auto& a) { return a == "-TC" || a == "-TP" || a == "-Zc:preprocessor-"; });
+        const bool plain = ext == ".c" ? std::find(c.args.begin(), c.args.end(), "-TP") == c.args.end() : std::find(c.args.begin(), c.args.end(), "-TC") != c.args.end();
+        for (const std::string& a : {std::string("-nologo"), std::string("-E"), std::string("-PD"), std::string("-Zc:preprocessor"), std::string("-w"), (plain ? "-Tc" : "-Tp") + c.empty})
+            args.push_back(a);
+    } else if (!language)
         for (const char* a : {"-x", ext == ".c" ? "c" : ext == ".m" ? "objective-c" : ext == ".mm" ? "objective-c++" : ext == ".S" ? "assembler-with-cpp" : "c++"})
             args.push_back(a);
-    for (const char* a : {"-E", "-dM", "-w", "/dev/null"})
-        args.push_back(a);
+    if (c.style == Style::ClangCl)
+        for (const char* a : {"-E", "-clang:-dM", "-w", "--", "NUL"})
+            args.push_back(a);
+    else if (c.style == Style::Gnu)
+        for (const char* a : {"-E", "-dM", "-w", on_windows ? "NUL" : "/dev/null"})
+            args.push_back(a);
     std::string key = c.dir;
     for (auto& a : args)
         key += '\n' + a;
@@ -344,26 +397,13 @@ void add_silent(Lines& printed, const Lines& other, const Scan& s)
     }
 }
 
-const Scan& scan_of(const std::string& file)
-{
-    static std::mutex lock;
-    static std::map<std::string, Scan> all;
-    std::lock_guard l(lock);
-    const auto it = all.find(file);
-    if (it != all.end())
-        return it->second;
-    std::string text;
-    read_file(file, text);
-    return all.emplace(file, scan_source(text)).first->second;
-}
-
 std::string first_error(const std::string& text)
 {
     std::string any;
     for (size_t b = 0; b < text.size();) {
         size_t e = std::min(text.find('\n', b), text.size());
         std::string l = text.substr(b, e - b);
-        if (l.find("error:") != l.npos)
+        if (l.find("error:") != l.npos || l.find("error C") != l.npos || l.find("error D") != l.npos)
             return l.substr(0, 300);
         if (any.empty())
             any = l.substr(0, 300);
@@ -383,8 +423,12 @@ Preprocessed preprocess(const Command& c, const std::string& root, const std::st
         return r;
     std::vector<std::string> args = c.args;
     args.insert(args.end(), extra.begin(), extra.end());
-    for (const char* a : {"-E", "-fdirectives-only", "-dD", "-dI", "-w"})
-        args.push_back(a);
+    if (c.style == Style::Cl)
+        args.insert(args.end(), {"-nologo", "-E", "-d1PP", "-w"});
+    else if (c.style == Style::ClangCl)
+        args.insert(args.begin() + 1, {"-E", "-clang:-fdirectives-only", "-clang:-dD", "-clang:-dI", "-clang:-fno-use-line-directives", "-w"});
+    else
+        args.insert(args.end(), {"-E", "-fdirectives-only", "-dD", "-dI", "-w"});
     // assembly for GCC's old preprocessor, which does not know the other mode
     if (std::any_of(args.begin(), args.end(), [](auto& a) { return a.rfind("-traditional", 0) == 0; }))
         std::erase(args, "-fdirectives-only");
@@ -414,6 +458,9 @@ Preprocessed preprocess(const Command& c, const std::string& root, const std::st
         r.problem = first_error(p.errors);
     else if (reader.markers == 0)
         r.problem = "the compiler printed no line markers";
+    for (auto& [original, copy] : c.copied) // nobody finds the copy later
+        for (size_t at = 0; (at = r.problem.find(copy, at)) != r.problem.npos; at += original.size())
+            r.problem.replace(at, copy.size(), original);
     add_command_line(args, reader, definitions);
     if (r.problem.empty())
         add_builtin(c, reader, definitions);
@@ -427,7 +474,7 @@ Preprocessed preprocess(const Command& c, const std::string& root, const std::st
 std::string real_path(const Command& c, const std::string& file)
 {
     std::error_code ec;
-    std::string s = fs::weakly_canonical(fs::path(c.dir) / file, ec).string();
+    std::string s = weakly_canonical_path(fs::path(c.dir) / file, ec);
     for (auto& [original, copy] : c.copied)
         if (s.rfind(copy + "/", 0) == 0)
             return original + s.substr(copy.size());
@@ -436,7 +483,9 @@ std::string real_path(const Command& c, const std::string& file)
 
 std::string build_folder(const std::string& database, const std::string& root)
 {
-    std::string build = fs::weakly_canonical(fs::absolute(database)).parent_path().string();
+    std::error_code ec;
+    std::string build = weakly_canonical_path(fs::absolute(database), ec);
+    build.resize(std::min(build.rfind('/'), build.size()));
     return build == root || (root + "/").rfind(build + "/", 0) == 0 ? std::string() : build;
 }
 

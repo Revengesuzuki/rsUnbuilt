@@ -4,16 +4,19 @@
 #include "compdb.hpp"
 #include "scratch.hpp"
 
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
 
 // A copy of the project in the folder for temporary files, made of symbolic
-// links. One header in it can be changed without touching the project.
+// links. One header in it can be changed without touching the project. Where
+// Windows does not allow links the files are copied.
 class Mirror {
 public:
     // build is empty when the project is built inside its source tree.
-    Mirror(const std::string& root, const std::string& build);
+    // marks: every branch of the project's files starts with a mark, see msvc.hpp.
+    Mirror(const std::string& root, const std::string& build, bool marks = false);
 
     // Gives the macro another value in the line that defines it, nullopt takes
     // the definition out. The change lasts until reset. False if the line is
@@ -25,10 +28,14 @@ public:
 
 private:
     void copy(const std::string& from, const std::string& to) const;
+    bool put(const std::string& original, const std::string& text) const; // with marks, if they are wanted
+    void put_back(const std::string& original) const;
     std::string twin(const std::string& path) const; // empty if there is none
 
     Scratch folder_;
     std::string parent_; // of project and build folder, when both are copied
     std::vector<std::pair<std::string, std::string>> folders_; // original and copy
-    std::vector<std::string> changed_; // originals
+    std::map<std::string, std::string> changed_; // originals, and their text now
+    std::string root_, build_;
+    bool marks_ = false;
 };

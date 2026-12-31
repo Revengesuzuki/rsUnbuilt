@@ -19,7 +19,7 @@ bool read_file(const std::string& path, std::string& out)
 {
     std::error_code ec;
     out.clear();
-    if (path == "/dev/null") // --baseline /dev/null
+    if (path == "/dev/null" || path == "NUL") // --baseline /dev/null
         return true;
     if (const auto t = std::filesystem::status(path, ec).type(); t == std::filesystem::file_type::character || t == std::filesystem::file_type::block)
         return false; // /dev/zero never ends
@@ -56,14 +56,18 @@ std::string source_hash(std::string_view text)
 namespace {
 
 // Blanks comments and the inside of literals, keeps every newline.
-std::string clean(std::string_view s)
+std::string clean(std::string_view s, std::vector<int>& inside)
 {
     std::string out;
     out.reserve(s.size());
     size_t i = 0;
+    int line = 1;
     auto blank = [&](size_t to, char fill) {
-        for (; i < to && i < s.size(); ++i)
+        for (; i < to && i < s.size(); ++i) {
             out += s[i] == '\n' ? '\n' : fill;
+            if (s[i] == '\n')
+                inside.push_back(++line);
+        }
     };
     while (i < s.size()) {
         char c = s[i];
@@ -72,9 +76,11 @@ std::string clean(std::string_view s)
             ++i;
         } else if (c == '/' && n == '/') {
             while (i < s.size() && s[i] != '\n') {
-                if (s[i] == '\\' && i + 1 < s.size() && s[i + 1] == '\n') {
+                const size_t end = s[i] == '\\' ? i + 1 + (i + 1 < s.size() && s[i + 1] == '\r') : s.size();
+                if (end < s.size() && s[end] == '\n') {
                     out += " \n"; // the comment goes on
-                    i += 2;
+                    inside.push_back(++line);
+                    i = end + 1;
                 } else {
                     out += ' ';
                     ++i;
@@ -96,7 +102,7 @@ std::string clean(std::string_view s)
         } else if (c == '"' || (c == '\'' && (i == 0 || !is_word(s[i - 1])))) {
             size_t e = i + 1;
             while (e < s.size() && s[e] != c && s[e] != '\n')
-                e += s[e] == '\\' && e + 1 < s.size() ? 2 : 1;
+                e += s[e] != '\\' || e + 1 >= s.size() ? 1 : s[e + 1] == '\r' && e + 2 < s.size() && s[e + 2] == '\n' ? 3 : 2;
             if (e < s.size() && s[e] == c) {
                 blank(e + 1, '"');
             } else { // a lone quote, for example in #error text
@@ -104,6 +110,7 @@ std::string clean(std::string_view s)
                 ++i;
             }
         } else {
+            line += c == '\n';
             out += c;
             ++i;
         }
@@ -186,7 +193,7 @@ std::vector<std::string> identifiers(std::string_view s)
 Scan scan_source(std::string_view text)
 {
     Scan r;
-    std::string c = clean(text);
+    std::string c = clean(text, r.inside);
     for (size_t b = 0;;) {
         size_t e = c.find('\n', b);
         r.lines.emplace_back(c.substr(b, e == c.npos ? c.npos : e - b));

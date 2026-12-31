@@ -4,10 +4,10 @@
 #include "condition.hpp"
 #include "record.hpp"
 #include "scan.hpp"
+#include "system.hpp"
 
 #include <algorithm>
 #include <filesystem>
-#include <fnmatch.h>
 #include <sstream>
 #include <stdexcept>
 
@@ -146,7 +146,7 @@ Analysis analyse(const AnalysisInput& in)
         }
         for (auto& e : fs::recursive_directory_iterator(p))
             if (e.is_regular_file() && e.path().string().ends_with(".rsu.json"))
-                paths.push_back(e.path().string());
+                paths.push_back(slashes(e.path()));
     }
     std::sort(paths.begin(), paths.end());
 
@@ -219,7 +219,7 @@ Analysis analyse(const AnalysisInput& in)
         const Scan& s = r.project.sources[f];
         bool skip_file = false;
         for (auto& a : r.allow)
-            if (a.path && fnmatch(a.text.c_str(), f.c_str(), 0) == 0)
+            if (a.path && matches(a.text, f))
                 a.used = skip_file = true;
         for (size_t i = 0; i < s.branches.size(); ++i) {
             const Branch& b = s.branches[i];

@@ -22,6 +22,7 @@ struct Branch {
 struct Scan {
     std::vector<Branch> branches; // parents come before children
     std::vector<std::string> lines; // comments and literals blanked out
+    std::vector<int> inside;        // lines that start in a comment or a literal, in order
     int line_directive = 0;         // first #line, 0 if none
 };
 

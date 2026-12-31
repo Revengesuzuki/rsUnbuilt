@@ -6,12 +6,16 @@
 #include <utility>
 #include <vector>
 
+enum class Style { Gnu, ClangCl, Cl }; // how a compiler wants to be asked
+
 struct Command {
     std::string dir;
     std::string file;
     std::vector<std::string> args; // no output file, no warnings, no -c
     std::vector<std::string> warnings; // -Wall, -Werror and so on, only a plan needs them
     std::string problem;           // why it cannot be run, empty if it can
+    Style style = Style::Gnu;
+    std::string empty;             // cl.exe: a file with nothing in it
     bool skip = false;             // not C or C++, nothing to record
     std::vector<std::pair<std::string, std::string>> copied; // original folder and its copy, when run in one
 };

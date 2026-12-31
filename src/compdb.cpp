@@ -2,7 +2,9 @@
 // Copyright (C) 2026 Revengesuzuki
 #include "compdb.hpp"
 #include "json.hpp"
+#include "msvc.hpp"
 #include "scan.hpp"
+#include "system.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -57,7 +59,7 @@ namespace {
 constexpr size_t most_args = 100000; // files that name each other could go on for ever
 
 // @file arguments have to be opened: an -o inside one would overwrite an object file.
-bool expand_responses(std::vector<std::string>& args, const std::string& dir, int depth = 0)
+bool expand_responses(std::vector<std::string>& args, const std::string& dir, bool windows, int depth = 0)
 {
     std::vector<std::string> out;
     bool found = false;
@@ -71,7 +73,7 @@ bool expand_responses(std::vector<std::string>& args, const std::string& dir, in
             return false;
         if (kind == fs::file_type::regular && read_file((fs::path(dir) / a.substr(1)).string(), text)) {
             found = true;
-            for (auto& x : split_command(text))
+            for (auto& x : windows ? split_windows(text) : split_command(text))
                 out.push_back(x);
         } else if (a.size() > 1 && a[0] == '@' && a.ends_with(".modmap")) {
             // CMake lists where C++ modules are and writes that when it builds; nobody needs it to preprocess
@@ -80,7 +82,7 @@ bool expand_responses(std::vector<std::string>& args, const std::string& dir, in
         }
     }
     args = std::move(out);
-    return !found || (depth < 8 && expand_responses(args, dir, depth + 1));
+    return !found || (depth < 8 && expand_responses(args, dir, windows, depth + 1));
 }
 
 bool starts(const std::string& s, const char* p) { return s.rfind(p, 0) == 0; }
@@ -97,11 +99,17 @@ bool fortran(std::string ext)
 void drop_launcher(std::vector<std::string>& args)
 {
     static const std::set<std::string> all = {"ccache", "sccache", "distcc", "buildcache", "icecc"};
-    auto assigns = [](const std::string& a) { return !starts(a, "-") && a.find('=') != a.npos && a.find('/') > a.find('='); };
+    auto assigns = [](const std::string& a) { return !starts(a, "-") && a.find('=') != a.npos && a.find_first_of(on_windows ? "/\\" : "/") > a.find('='); };
+    auto name = [](const std::string& a) {
+        std::string n = fs::path(a).filename().string();
+        if (on_windows && n.size() > 4 && (n.ends_with(".exe") || n.ends_with(".EXE")))
+            n.resize(n.size() - 4);
+        return n;
+    };
     size_t i = 0; // env X=1 ccache g++, cmake -E env X=1 ccache g++
     while (i < args.size() && (args[i] == "-E" || args[i] == "env" || args[i].ends_with("/env") || assigns(args[i]) || (i == 0 && fs::path(args[0]).filename().string().starts_with("cmake"))))
         ++i;
-    while (i + 1 < args.size() && all.count(fs::path(args[i]).filename().string()) && !starts(args[i + 1], "-")) {
+    while (i + 1 < args.size() && all.count(name(args[i])) && !starts(args[i + 1], "-")) {
         args.erase(args.begin() + long(i));
         while (i + 1 < args.size() && assigns(args[i])) // ccache max_size=5G g++
             args.erase(args.begin() + long(i));
@@ -242,15 +250,15 @@ bool is_clang(const std::vector<std::string>& args)
     for (size_t i = 0; i < args.size() && (i == 0 || args[i] == "-E" || !starts(args[i], "-")); ++i) {
         std::error_code ec;
         fs::path p = args[i];
-        if (const char* path = std::getenv("PATH"); path && args[i].find('/') == args[i].npos) {
+        if (const char* path = std::getenv("PATH"); path && args[i].find_first_of(on_windows ? "/\\" : "/") == args[i].npos) {
             std::istringstream in(path);
-            for (std::string d; std::getline(in, d, ':');)
+            for (std::string d; std::getline(in, d, path_separator);)
                 if (fs::is_regular_file(fs::path(d) / args[i], ec)) {
                     p = fs::path(d) / args[i];
                     break;
                 }
         }
-        if (p.filename().string().find("clang") != std::string::npos || fs::canonical(p, ec).filename().string().find("clang") != std::string::npos)
+        if (p.filename().string().find("clang") != std::string::npos || fs::path(canonical_path(p, ec)).filename().string().find("clang") != std::string::npos)
             return true;
     }
     return false;
@@ -324,22 +332,22 @@ std::vector<Command> load_commands(const std::string& path, const std::function<
     std::vector<Command> all, out;
     std::map<std::string, std::string> headers;
     std::set<std::pair<std::string, std::vector<std::string>>> known;
-    const std::string base = fs::absolute(path).parent_path().string();
+    const std::string base = slashes(fs::absolute(path).parent_path());
     for (const Json& e : j.items) {
         Command c;
-        c.file = e["file"].str;
-        c.dir = e["directory"].str;
+        c.file = slashes(e["file"].str);
+        c.dir = slashes(e["directory"].str);
         if (c.dir.empty())
             c.dir = base;
-        else if (c.dir[0] != '/')
-            c.dir = (fs::path(base) / c.dir).string();
+        else if (!absolute_path(c.dir))
+            c.dir = slashes(fs::path(base) / c.dir);
 
         std::vector<std::string> args;
         if (e.has("arguments"))
             for (const Json& a : e["arguments"].items)
                 args.push_back(a.str);
         else
-            args = split_command(e["command"].str);
+            args = on_windows ? split_windows(e["command"].str) : split_command(e["command"].str);
 
         drop_launcher(args);
         std::string ext = fs::path(c.file).extension().string();
@@ -347,17 +355,18 @@ std::vector<Command> load_commands(const std::string& path, const std::function<
         if (args.empty() || c.file.empty()) {
             c.problem = "the entry has no command";
         } else {
-            std::string tool = fs::path(args[0]).filename().string();
-            std::transform(tool.begin(), tool.end(), tool.begin(), [](unsigned char x) { return char(std::tolower(x)); });
+            c.style = style_of(args[0]);
+            // GCC reads a "\" in a response file in the way of a shell, on every system
+            const bool windows = c.style != Style::Gnu || (on_windows && is_clang(args));
             if (std::any_of(args.begin(), args.end(), [](auto& a) { return a.find('\0') != a.npos; }))
                 c.problem = "the command has a zero byte in it";
-            else if (tool == "cl" || tool == "cl.exe" || starts(tool, "clang-cl"))
-                c.problem = "cl.exe style compilers are not supported";
-            else if (!expand_responses(args, c.dir))
+            else if (!expand_responses(args, c.dir, windows))
                 c.problem = "a response file is nested too deeply or no file";
+            else if (c.style != Style::Gnu)
+                c.args = plain_cl_args(args, c.warnings);
             else
                 c.args = plain_args(args, c.dir);
-            for (size_t i = 1; i < args.size(); ++i) {
+            for (size_t i = 1; i < args.size() && c.style == Style::Gnu; ++i) {
                 const std::string& a = args[i];
                 if (writes_next(a) || a == "-include" || a == "-D" || a == "-I" || a == "-isystem" || starts(a, "-X"))
                     ++i; // the next one belongs to it
@@ -366,16 +375,18 @@ std::vector<Command> load_commands(const std::string& path, const std::function<
             }
             if (c.problem.empty() && c.args.empty())
                 c.problem = "the entry has no command";
-            for (size_t i = 1; i + 1 < args.size(); ++i)
+            for (size_t i = 1; i + 1 < args.size() && c.style == Style::Gnu; ++i)
                 if (args[i] == "-o" && (args[i + 1].ends_with(".gch") || args[i + 1].ends_with(".pch")))
                     headers[(fs::path(c.dir) / args[i + 1]).lexically_normal().string()] = (fs::path(c.dir) / c.file).lexically_normal().string();
         }
         all.push_back(std::move(c));
     }
     for (Command& c : all) {
-        if (!headers.empty())
-            open_precompiled(c.args, c.dir, headers);
-        open_modules(c, cache);
+        if (c.style == Style::Gnu) {
+            if (!headers.empty())
+                open_precompiled(c.args, c.dir, headers);
+            open_modules(c, cache);
+        }
         for (auto& one : split_architectures(c.args)) {
             Command x = c;
             x.args = std::move(one);

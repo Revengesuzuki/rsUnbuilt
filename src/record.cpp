@@ -3,9 +3,11 @@
 #include "record.hpp"
 #include "compdb.hpp"
 #include "json.hpp"
+#include "mirror.hpp"
 #include "preprocess.hpp"
 #include "scan.hpp"
 #include "scratch.hpp"
+#include "system.hpp"
 
 #include <algorithm>
 #include <filesystem>
@@ -22,7 +24,7 @@ int run_record(const RecordOptions& o)
 {
     Scratch::clean_up_on_signals();
     std::error_code ec;
-    const std::string root = fs::canonical(o.root, ec).string();
+    const std::string root = canonical_path(o.root, ec);
     if (ec) {
         std::cerr << "rsunbuilt: no such folder: " << o.root << "\n";
         return 2;
@@ -49,6 +51,14 @@ int run_record(const RecordOptions& o)
         return 2;
     }
     const std::string build = build_folder(db.string(), root);
+    std::unique_ptr<Mirror> marked; // for cl.exe
+    try {
+        if (std::any_of(commands.begin(), commands.end(), [](auto& c) { return c.style == Style::Cl && !c.skip; }))
+            marked = std::make_unique<Mirror>(root, build, true);
+    } catch (const std::exception& e) {
+        std::cerr << "rsunbuilt: cannot copy the project into the folder for temporary files: " << e.what() << "\n";
+        return 2;
+    }
 
     Record r;
     r.job = o.job;
@@ -62,7 +72,7 @@ int run_record(const RecordOptions& o)
             r.skipped.push_back(c.file);
             return;
         }
-        Preprocessed p = preprocess(c, root, build);
+        Preprocessed p = preprocess(c.style == Style::Cl ? marked->inside(c) : c, root, build);
         std::lock_guard lock(m);
         ++r.commands;
         if (!p.problem.empty())

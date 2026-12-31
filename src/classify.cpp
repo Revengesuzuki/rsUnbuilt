@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Revengesuzuki
 #include "classify.hpp"
+#include "system.hpp"
 #include "condition.hpp"
 #include "preprocess.hpp"
 
@@ -376,7 +377,7 @@ void Project::load(const std::string& root)
         if (!it->is_regular_file(ec) || it->is_symlink(ec))
             continue;
         const std::string ext = lower(p.extension().string());
-        const std::string rel = p.string().substr(root.size() + 1);
+        const std::string rel = slashes(p).substr(root.size() + 1);
         const bool source = source_name(ext), builds = build_name(name, ext), tmpl = ext == ".in" || ext == ".cmake" || ext == ".cmakein";
         std::string text;
         // PREDEFINED = NO_PORT DOC_HIDDEN: the second is for Doxygen alone, the first may be a real one
