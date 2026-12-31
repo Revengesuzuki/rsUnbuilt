@@ -15,13 +15,16 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with: { persist-credentials: false }
-      - name: Developer command prompt
+      - name: Build and test
         shell: cmd
         run: |
           for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat" >nul
-          for %%v in (PATH INCLUDE LIB LIBPATH) do call echo %%v=%%%%v%%>> "%GITHUB_ENV%"
-      - run: cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=cl -DRSU_TEST_COMPILER=clang++ -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
-      - run: cmake --build build
-      - run: build/rsu_windows_tests.exe
-      - if: ${{ !cancelled() }}
-        run: build/rsu_tests.exe
+          cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=cl -DRSU_TEST_COMPILER=clang++ -DCMAKE_EXPORT_COMPILE_COMMANDS=ON > cmake.log || (type cmake.log & exit /b 1)
+          cmake --build build -- -k 0 > build.log
+          findstr /c:"error" /c:"warning" build.log
+          if not exist build\rsu_tests.exe exit /b 1
+          build\rsu_windows_tests.exe
+          set A=%errorlevel%
+          build\rsu_tests.exe
+          echo windows tests %A% tests %errorlevel%
+          if not "%A%%errorlevel%"=="00" exit /b 1
