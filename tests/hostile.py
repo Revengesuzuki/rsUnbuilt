@@ -5,8 +5,7 @@
 #
 # Gives the program broken, huge and hostile input. It may end with 0, 1 or 2 and may
 # write the record it was asked for. Everything else in the folder has to stay as it was.
-# CC picks the compiler. The cases named fifo wait for a pipe that nobody fills, as the
-# compiler itself does, and are expected to fail.
+# CC picks the compiler. The module cache of Clang may get new files, README.md says so.
 import tempfile, os, sys, json, subprocess, shutil, hashlib, random, time, resource
 
 T = os.path.abspath(sys.argv[1])
@@ -78,7 +77,7 @@ def run(name, args, want=None, secs=60, extra=(), pre=lim):
         rc = "TIMEOUT"
         out = ""
     b = tree(W)
-    ch = [k for k in set(a) | set(b) if a.get(k) != b.get(k) and k != f"{W}/out/r.rsu.json"]
+    ch = [k for k in set(a) | set(b) if a.get(k) != b.get(k) and k != f"{W}/out/r.rsu.json" and not k.startswith(f"{W}/proj/build/mc")]
     ok = rc in (0, 1, 2) and not ch and (want is None or rc == want)
     bad += not ok
     if not ok or os.environ.get("V"):
@@ -206,6 +205,7 @@ def sources():
         "ands": b"#if " + b" && ".join(b"defined(OPT_%d)" % i for i in range(20000)) + b"\nint x;\n#endif\n",
         "plus": b"#if " + b"+".join(b"A%d" % i for i in range(30000)) + b"\nint x;\n#endif\n",
         "deep": b"\n".join(b"#ifdef D%d\nint a%d;" % (i, i) for i in range(5000)) + b"\n" + b"#endif\n" * 5000,
+        "hollow": b"#ifdef A\n" * 30000 + b"int x;\n" + b"#endif\n" * 30000,
         "chain": b"#if A0\nint a;\n" + b"".join(b"#elif A%d\nint b%d;\n" % (i, i) for i in range(1, 3000)) + b"#endif\n",
         "many": big.encode(),
         "longline": b"int x; /*" + b"a" * 5000000 + b"*/\n#ifdef A\nint q;\n#endif\n",
@@ -221,7 +221,7 @@ def sources():
         run("source " + k, REC, secs=120)
         if os.path.exists(f"{W}/out/r.rsu.json"):
             run("source " + k + " report", RPT, secs=120)
-        if k not in ("many", "deep", "chain") and os.path.exists(f"{W}/out/r.rsu.json"):
+        if k not in ("many", "deep", "chain", "hollow") and os.path.exists(f"{W}/out/r.rsu.json"):
             run("source " + k + " try", TRY, secs=200)
 
 
@@ -355,6 +355,20 @@ def writers():
         "-fcs-profile-generate",
         "-fprofile-instr-generate",
         "-MJ x.json",
+        "-gen-cdb-fragment-path frag",
+        "-fmodule-output=x.pcm",
+        "-gmodules -g",
+        "--analyze",
+        "-emit-ast",
+        "-x c-header",
+        "-x c++ -std=c++20 -fmodules-ts",
+        "-x assembler-with-cpp",
+        "-Xpreprocessor -o -Xpreprocessor x.i",
+        "-Wp,-o,x.i",
+        "-Xassembler -o -Xassembler x.o",
+        "-Wl,-o,x",
+        "-Xlinker -o -Xlinker x",
+        "-specs=x",
         "-dependency-file d.d",
         "--serialize-diagnostics s.dia",
         "-serialize-diagnostics s.dia",

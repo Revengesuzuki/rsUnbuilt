@@ -137,6 +137,21 @@ static void test_scan()
     CHECK(scan_source("#endif\n#else\n#if A\n").branches.size() == 1); // broken input does not crash
 }
 
+// One command for a.c in the folder build, as it is given.
+static void one_command(const Sandbox& b, const std::vector<std::string>& args)
+{
+    std::string j = "[{\"directory\": " + json_quote((b.dir / "build").string()) + ", \"file\": \"../a.c\", \"arguments\": [";
+    for (size_t i = 0; i < args.size(); ++i)
+        j += (i ? "," : "") + json_quote(args[i]);
+    b.write("build/compile_commands.json", j + "]}]");
+}
+
+static void script(const Sandbox& b, const std::string& name, const std::string& text)
+{
+    b.write(name, "#!/bin/sh\n" + text);
+    fs::permissions(b.dir / name, fs::perms::owner_all);
+}
+
 static void test_commands()
 {
     Sandbox b;
@@ -1199,6 +1214,14 @@ static void test_hostile()
         b.write("one.rsu.json", "{\"format\": 1, \"job\": \"one\", \"commands\": 1, \"files\": {\"h.c\": {\"hash\": \"" + source_hash(text) + "\", \"entered\": []}}, \"macros\": {}, \"complete\": true}");
         CHECK(b.run({"report", "one.rsu.json"}).code < 2);
     }
+    // so deep that functions which call themselves need a lot of room
+    std::string deep;
+    for (int i = 0; i < 5000; ++i)
+        deep = "#ifdef A\n" + deep + "#endif\n";
+    deep.insert(deep.find("#endif"), "int x;\n");
+    b.write("h.c", deep);
+    b.write("one.rsu.json", "{\"format\": 1, \"job\": \"one\", \"commands\": 1, \"files\": {\"h.c\": {\"hash\": \"" + source_hash(deep) + "\", \"entered\": []}}, \"macros\": {}, \"complete\": true}");
+    CHECK(run_process({"sh", "-c", "ulimit -s 512; exec \"$0\" report one.rsu.json", TOOL}, b.dir.string(), [](std::string_view) {}).status == 1);
     fs::remove(b.dir / "h.c");
 
     // a record names files, and they have to be in the project
@@ -1216,6 +1239,148 @@ static void test_hostile()
     auto r = run_process({"sh", "-c", "ulimit -v 900000; exec \"$0\" record --job many -p build -j 1000", TOOL}, b.dir.string(), [](std::string_view) {});
     CHECK(r.status == 2); // and not 134, which is a crash
 #endif
+}
+
+// What compilers and their helpers leave behind when nobody stops them.
+static void test_leaves_nothing()
+{
+    Sandbox b;
+    b.write("a.c", "#ifdef OPT\nint x;\n#endif\nint y;\n");
+    auto both = [&](const std::string& before) { // as the shell starts it
+        return run_process({"sh", "-c", before + " \"$0\" record --job one -p build && " + before + " \"$0\" try one.rsu.json -p build", TOOL}, b.dir.string(), [](std::string_view) {}).status;
+    };
+    // a cache writes into the home folder, or stays behind as a server
+    for (const char* name : {"ccache", "sccache", "distcc"}) {
+        script(b, name, "echo x > " + (b.dir / "launched").string() + "\nexec \"$@\"\n");
+        one_command(b, {(b.dir / name).string(), CXX, "-c", "../a.c"});
+        CHECK(both("") == 0);
+        CHECK(!fs::exists(b.dir / "launched"));
+        one_command(b, {"env", "X=1", (b.dir / name).string(), CXX, "-c", "../a.c"});
+        CHECK(both("") == 0);
+        CHECK(!fs::exists(b.dir / "launched"));
+        fs::remove(b.dir / "launched");
+    }
+    script(b, "masked", "echo \"$CCACHE_DISABLE\" > " + (b.dir / "seen").string() + "\nexec " CXX " \"$@\"\n"); // g++ can be a link to ccache
+    one_command(b, {(b.dir / "masked").string(), "-c", "../a.c"});
+    CHECK(both("") == 0);
+    std::string text;
+    CHECK(read_file((b.dir / "seen").string(), text) && text == "1\n");
+
+    // GCC takes orders to write from the environment
+    one_command(b, {CXX, "-c", "../a.c"});
+    CHECK(both("DEPENDENCIES_OUTPUT=deps SUNPRO_DEPENDENCIES=deps") == 0);
+    CHECK(!fs::exists(b.dir / "build/deps"));
+
+    // a list of commands for each file, from Clang
+    one_command(b, {CXX, "-gen-cdb-fragment-path", "fragments", "-c", "../a.c"});
+    CHECK(both("") == 0);
+    CHECK(!fs::exists(b.dir / "build/fragments"));
+    one_command(b, {CXX, "-Xpreprocessor", "-MD", "-Xpreprocessor", "a.d", "-Xpreprocessor", "-DOTHER", "-Xassembler", "-a=a.lst", "-c", "../a.c"});
+    CHECK(both("") == 0);
+    CHECK(!fs::exists(b.dir / "build/a.d") && !fs::exists(b.dir / "build/a.lst"));
+
+    // a program of that name in the build folder, and a PATH that leads there
+    script(b, "build/its-cc", "echo x > ran\nexec " CXX " \"$@\"\n");
+    one_command(b, {"its-cc", "-c", "../a.c"});
+    CHECK(both("PATH=.::$PATH") == 2);
+    CHECK(!fs::exists(b.dir / "build/ran"));
+    CHECK(both("PATH=.") == 2); // nothing is left of that one
+    CHECK(!fs::exists(b.dir / "build/ran"));
+    one_command(b, {"./its-cc", "-c", "../a.c"}); // that one is asked for
+    CHECK(both("") == 0);
+}
+
+// Interrupted: no compiler goes on, and the copy of the project is gone.
+static void test_interrupted()
+{
+    Sandbox b;
+    b.write("a.c", "#include \"conf.h\"\n#ifdef OPT\nint x;\n#endif\nint y;\n");
+    b.write("conf.h", "#undef OPT\n");
+    fs::create_directories(b.dir / "tmp");
+    script(b, "slow", "case \"$PWD $*\" in *$WHEN*) sleep 300 & echo $! > pid.new; mv pid.new pid; wait;; esac\nexec " CXX " \"$@\"\n");
+    one_command(b, {(b.dir / "slow").string(), "-c", "../a.c"});
+    auto stopped = [&](const std::string& when, const std::string& command) {
+        const std::string tests = "(TMPDIR=\"$PWD/tmp\" WHEN=\"" + when + "\" exec \"$0\" " + command + ") & p=$!; n=0; while [ ! -s build/pid ] && [ $n -lt 200 ]; do sleep 0.1; n=$((n + 1)); done; "
+                                  "kill -TERM $p; wait $p; [ $? = 143 ] || exit 3; sleep 0.3; s=$(ps -o stat= -p $(cat build/pid)); rm build/pid; case \"$s\" in ''|Z*) ;; *) exit 4;; esac; [ -z \"$(ls tmp)\" ] || exit 5";
+        return run_process({"sh", "-c", tests, TOOL}, b.dir.string(), [](std::string_view) {}).status;
+    };
+    CHECK(stopped("-E", "record --job one -p build") == 0);
+    CHECK(run_process({"sh", "-c", "WHEN=never \"$0\" record --job one -p build", TOOL}, b.dir.string(), [](std::string_view) {}).status == 0);
+    CHECK(stopped("/rsunbuilt-", "try one.rsu.json -p build") == 0);
+
+    // nobody answers
+    patience = 1;
+    const auto r = run_process({"sh", "-c", "echo early >&2; sleep 300"}, b.dir.string(), [](std::string_view) {});
+    CHECK(r.status != 0 && r.errors.find("error: no answer") != std::string::npos);
+    const auto quiet = run_process({"sh", "-c", "exec >/dev/null 2>&1; sleep 300"}, b.dir.string(), [](std::string_view) {});
+    CHECK(quiet.status != 0);
+    patience = 900;
+    CHECK(run_process({"sh", "-c", "mkfifo build/pipe"}, b.dir.string(), [](std::string_view) {}).status == 0);
+    one_command(b, {CXX, "@pipe", "-c", "../a.c"});
+    CHECK(b.run({"record", "--job", "one", "-p", "build"}).code == 2);
+}
+
+// Results go into new files, or into those that the program made itself.
+static void test_keeps_files()
+{
+    Sandbox b;
+    const std::string source = "#ifdef OPT\nint x;\n#endif\nint y;\n";
+    b.write("a.c", source);
+    b.database("build", {"a.c"}, "");
+    const std::vector<std::string> record = {"record", "--job", "one", "-p", "build"};
+    CHECK(b.run(record).code == 0);
+    CHECK(b.run(record).code == 0); // its own file from the last time
+    std::string text;
+    for (std::vector<std::string> args : {std::vector<std::string>{"record", "--job", "one", "-p", "build", "-o", "a.c"}, {"report", "one.rsu.json", "--json", "a.c"}, {"report", "one.rsu.json", "--write-baseline", "a.c"}}) {
+        CHECK(b.run(args).code == 2);
+        CHECK(read_file((b.dir / "a.c").string(), text) && text == source);
+        b.write("a.c", source);
+    }
+    for (int i = 0; i < 2; ++i) {
+        CHECK(b.run({"report", "one.rsu.json", "--json", "r.json"}).code == 1);
+        CHECK(b.run({"report", "one.rsu.json", "--write-baseline", "list"}).code == 0);
+        b.write("empty.json", "");
+        CHECK(b.run({"report", "one.rsu.json", "--json", "empty.json"}).code == 1);
+    }
+    CHECK(b.run({"report", "one.rsu.json", "--baseline", "/dev/null", "--allow", "/dev/null"}).code == 1); // without the lists in the project
+    CHECK(b.run({"report", "one.rsu.json", "--baseline", "/dev/zero"}).code == 2);
+    // the sources are not in that folder, so nothing was looked at
+    b.write("empty/readme", "");
+    CHECK(b.run({"record", "--job", "two", "-p", "build", "--root", "empty"}).code == 2);
+    CHECK(b.run({"report", "two.rsu.json", "--root", "empty"}).code == 2);
+}
+
+// GitHub takes a line that starts with :: for a command, spaces in front or not.
+static void test_no_orders()
+{
+    Sandbox b;
+    const std::string bad = "a\n  ::error::one\r::error::two\n\xc2\xa0::error::three\n##[error]four\x1b[2J.c";
+    b.write(bad, "#ifdef OPT\nint x;\n#endif\nint y;\n");
+    b.write("build/compile_commands.json", "[{\"directory\": " + json_quote(b.dir.string()) + ", \"file\": " + json_quote(bad) + ", \"arguments\": [" + json_quote(CXX) + ", \"-c\", " + json_quote(bad) + "]},"
+                                               "{\"directory\": \".\", \"file\": \"b\\n::error::gone.c\", \"arguments\": [\"/no\\n::error::such\", \"-c\"]}]");
+    std::string all = b.run({"record", "--job", "one\n::error::job", "-p", "build", "-o", "one.rsu.json"}).text;
+    for (std::vector<std::string> args : {std::vector<std::string>{"report", "one.rsu.json", "--github", "--all"}, {"try", "one.rsu.json", "-p", "build"}, {"report", "::error::x"}, {"::error::y"}})
+        all += b.run(args).text;
+    b.write("one.rsu.json", "{\"format\": 1, \"job\": \"one\", \"commands\": 1, \"files\": {" + json_quote(bad) + ": {\"hash\": \"" + source_hash("#ifdef OPT\nint x;\n#endif\nint y;\n") + "\", \"entered\": []}}, \"macros\": {}, \"complete\": true}");
+    all += b.run({"report", "one.rsu.json", "--github", "--all"}).text;
+    int warnings = 0;
+    std::string line;
+    for (char c : all + "\n") {
+        if (c != '\n' && c != '\r') {
+            line += c;
+            continue;
+        }
+        size_t at = 0;
+        while (at < line.size() && (static_cast<unsigned char>(line[at]) <= ' ' || static_cast<unsigned char>(line[at]) >= 0x80))
+            ++at;
+        if (line.rfind("::warning file=a%0A", 0) == 0 || line.rfind("::error title=rsUnbuilt::", 0) == 0)
+            ++warnings;
+        else
+            CHECK(line.compare(at, 2, "::") != 0 && line.find("##[") == line.npos);
+        line.clear();
+    }
+    CHECK(warnings == 2);
+    CHECK(all.find('\x1b') == all.npos && all.find('\r') == all.npos);
 }
 
 // A folder in the project that is a link to another one there, and one that leads out of it.
@@ -1315,6 +1480,10 @@ int main()
     test_next_to_the_option();
     test_hostile();
     test_links();
+    test_leaves_nothing();
+    test_interrupted();
+    test_keeps_files();
+    test_no_orders();
     test_made_by_the_build();
     test_last_resort();
     if (failed)
