@@ -49,11 +49,30 @@ together. Then every command of the build has to compile with it. A command that
 asked from then on, so the search learns which files matter. The result is small, but nobody
 proves that it is the smallest.
 
-2.0.0: Windows and `cl.exe`. The README lists both as not working, and a project whose Windows jobs
-use `cl.exe` cannot get a full answer today: every branch that only those jobs build is missing
-from the records. `cl.exe` writes `#line` in place of GCC's markers and has no
-`-fdirectives-only`, so the first question is how `record` can learn from it which branches were
-entered. The tests run on GitHub's `windows-latest`.
+2.0.0: Windows and `cl.exe`. The work is on the branch `windows` and is not finished. A project
+whose Windows jobs use `cl.exe` cannot get a full answer with 1.0.1: every branch that only
+those jobs build is missing from the records.
+
+Can `/E` say which branches `cl.exe` entered? We asked version 19.52 on `windows-latest` on
+31 December 2026. Not by itself. A branch with nothing but a `#define`, a macro that is empty,
+or a header that is not read again leaves the same `#line` and the same empty lines as a branch
+that was skipped. `/d1PP` keeps the `#define`, the other two stay unknown. A `#pragma` that
+nobody knows is printed back in every case. So `record` makes the copy that `try` already had,
+puts `#pragma rsunbuilt_FILE_LINE` at the start of every branch in it, and lets `cl.exe` read
+that. On Linux, GCC in the place of `cl.exe` gave the same entered branches this way as
+`-fdirectives-only` in 8 projects, 2,714 branches and 367 commands. `clang-cl` can do what Clang
+does and needs no marks.
+
+What is left for 2.0.0:
+
+- [ ] both test programs pass on `windows-latest` with `cl.exe`, `clang-cl`, GCC and Clang
+- [ ] real projects on Windows: `record` with `cl.exe` and `clang-cl` against each other, every
+      alarm of `try` read, the jobs of `plan` built. Their names may not show in the log
+- [ ] the words of `cl.exe` that `gnu_words` in `msvc.cpp` does not know yet
+- [ ] broken, empty, large and hostile input on Windows (`tests/hostile.py` runs on Linux only)
+- [ ] the action on Windows, `ci.yml` with a Windows job, the example project
+- [ ] the 227 broken options again, a full reading of the code, README and CHANGELOG
+- [ ] remove `spike.py` and `.github/workflows/spike.yml` from the branch before it is merged
 
 3.0.0 is not chosen.
 
@@ -71,7 +90,11 @@ The projects are libraries in C and C++ of up to 575 files. Larger programs may 
 ## Decisions
 
 - C++20, standard library only. The JSON reader is part of the project.
-- Linux and macOS are the targets. Windows and `cl.exe` are planned for 2.0.0.
+- Linux and macOS are the targets, and Windows from 2.0.0.
+- On Windows a compiler is searched for in `PATH` only, never in the current folder, and it has to
+  be an `.exe`. The current folder is one of the project. No DLL is taken from there either.
+- Where Windows does not allow links, files up to 16 MiB are copied. A hard link would be faster, but
+  a program that writes to it changes the project.
 - Only options that a person can switch are findings. Branches that depend on
   the platform, the compiler or a library version are counted and can be
   listed, but they do not fail the run.

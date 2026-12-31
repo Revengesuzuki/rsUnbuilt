@@ -7,10 +7,15 @@
   Only `try` uses these three.
 - `src/scratch.*` makes the folders for temporary files and removes them.
 - `src/screen.*` stands between the program and the terminal, `src/process.*` starts and stops compilers.
+- `src/msvc.*` is what is different about `cl.exe`, `src/system.*` what is different about Windows.
+  `process_windows.cpp` and `scratch_windows.cpp` take the place of the files without that ending.
 - `src/scan.*` finds the `#if` branches of a file, `src/preprocess.*` runs a
   compiler and follows its line markers, `src/classify.*` decides what is an
   option, `src/analyse.*` puts records together. `record`, `report` and `try`
   are thin layers above them.
+- `tests/fake_cl.py` is GCC with the output of `cl.exe`, and `tests/as_cl.py` makes a database for it. With
+  both the way of `cl.exe` can be compared with that of GCC on Linux.
+- `tests/windows_tests.cpp` needs Windows and `cl.exe` in `PATH`.
 - `tests/hostile.py` gives the program broken and hostile input, by hand before a release.
 - `tests/tests.cpp` runs the program in throwaway folders. `tests/demo` is for
   the exit code job in CI.
@@ -375,6 +380,14 @@ additions to `test_run` and `test_leaves_nothing`:
 - Most options that could not be tried stood behind an arm that something
   computes. Some are out of reach on this platform and are no findings now. The
   others open when the line that computes the winner is avoided or changed.
+
+- `cl.exe` writes its messages to stdout, and with `/E` to stderr.
+- Every mark needs a `#line` behind it, and so does every `#endif`: the `#line` in a branch that is
+  skipped counts for nothing, and all later lines would be wrong.
+- In C `cl.exe` names the word behind an unknown type, not the type (`word_in_front` in `msvc.cpp`).
+- Windows loads a DLL from the current folder. `SetDllDirectory("")` stops that, also for the
+  compilers. A test with a DLL in the build folder showed it.
+- The Clang on the runner is older than its C++ library wants. The one in Visual Studio fits.
 
 ## Next
 
