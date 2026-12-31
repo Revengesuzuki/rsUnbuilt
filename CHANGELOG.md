@@ -3,6 +3,21 @@
 The notes of the versions before 0.12.1 are on the
 [release page](https://github.com/Revengesuzuki/rsUnbuilt/releases).
 
+## 1.0.1
+
+- With `-fmodules`, Clang does not show the headers of a module, so options in them were
+  missing from the record, and nothing said so. They are read as normal headers now. If a
+  build of yours uses `-fmodules`, record it again.
+- The module cache of Clang gets no new files any more. A source file with `@import` cannot do
+  without modules. Those go into a temporary folder that is removed at the end.
+- `kill -9` leaves the copy that `try` and `plan` work in. The next copy that rsUnbuilt makes
+  now removes the old one, if this version or a later one made it.
+- `--expect` with an empty value ends with 2. Before, it counted as no `--expect` at all, and a
+  missing job went unnoticed.
+- `buildcache` and `icecc` in front of a compiler are left out, like `ccache`.
+
+Other records from 1.0.0 can be used.
+
 ## 1.0.0
 
 New: `rsunbuilt plan`. `report` names the options that no job builds, `plan` says which jobs

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(rsUnbuilt VERSION 1.0.0 LANGUAGES CXX)
+project(rsUnbuilt VERSION 1.0.1 LANGUAGES CXX)
 
 if(WIN32)
   message(FATAL_ERROR "rsUnbuilt runs on Linux and macOS only")
@@ -18,7 +18,7 @@ find_package(Threads REQUIRED)
 add_library(rsu STATIC
   src/analyse.cpp src/classify.cpp src/compdb.cpp src/condition.cpp src/json.cpp
   src/mirror.cpp src/names.cpp src/preprocess.cpp src/process.cpp src/record.cpp src/report.cpp
-  src/scan.cpp src/screen.cpp src/try.cpp)
+  src/scan.cpp src/scratch.cpp src/screen.cpp src/try.cpp)
 target_include_directories(rsu PUBLIC src)
 target_compile_definitions(rsu PUBLIC RSU_VERSION="${PROJECT_VERSION}")
 target_compile_options(rsu PUBLIC -Wall -Wextra)

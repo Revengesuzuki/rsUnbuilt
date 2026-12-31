@@ -49,7 +49,18 @@ together. Then every command of the build has to compile with it. A command that
 asked from then on, so the search learns which files matter. The result is small, but nobody
 proves that it is the smallest.
 
-The ones after that are chosen when 1.0.0 is out.
+The ones after that are chosen by what they find in real projects. Measured on 31 December 2026,
+so far:
+
+- CMake options that have the same value in every job, and the source files that are never
+  compiled because of that. We switched each of 82 options in 8 projects by itself: 74
+  could be configured, and only 3 of them brought new files, 6 in all. All of them compiled,
+  apart from one switch that asks for another compiler. That is little, but the projects were small.
+- Options that compile alone and break together. 46 pairs that meet in one file, in 9 projects, and
+  none broke.
+
+Both need larger projects before one of them is chosen. If they find as little there, Windows
+and `cl.exe` come next.
 
 ## Decisions
 

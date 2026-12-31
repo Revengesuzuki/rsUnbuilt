@@ -5,6 +5,7 @@
 - `src/condition.*` works out what makes an `#if` true, `src/names.*` looks for
   definitions in the text of the project, `src/mirror.*` is the changeable copy.
   Only `try` uses these three.
+- `src/scratch.*` makes the folders for temporary files and removes them.
 - `src/screen.*` stands between the program and the terminal, `src/process.*` starts and stops compilers.
 - `src/scan.*` finds the `#if` branches of a file, `src/preprocess.*` runs a
   compiler and follows its line markers, `src/classify.*` decides what is an
@@ -292,7 +293,17 @@ and `test_no_orders`:
 - A line break and `::error::` in the name of a file made a command for GitHub Actions
   (`screen.cpp`).
 
-What is left: Clang's module cache gets new files, and `kill -9` leaves the copy of `try`.
+The third check read all of 1.0.0 again. The tests are `test_modules`, `test_left_behind` and
+additions to `test_run` and `test_leaves_nothing`:
+
+- With `-fmodules` Clang prints an `#pragma clang module import` and not the header. Its options
+  were missing from the record. `open_modules` in `compdb.cpp` takes the switch out, which also
+  leaves the module cache alone. Only `@import` keeps it, with a cache of ours.
+- `--expect ""` checked nothing.
+- `scratch.cpp` removes folders that `kill -9` left. It takes only folders with our lock file, of
+  the same user, that no program holds.
+- A copy inside the project, when the folder for temporary files is there, was read as a part of
+  the project.
 
 ## Things that surprised us
 
@@ -376,7 +387,7 @@ What is left: Clang's module cache gets new files, and `kill -9` leaves the copy
    does not look for the way to the other definition. None of 69 new projects
    has it, so there is no rule for it.
 4. The next release comes after a full check that finds nothing: read everything, run the tests
-   and `tests/hostile.py`, and compare all files before and after. Both checks of 31 December
+   and `tests/hostile.py`, and compare all files before and after. All three checks of 31 December
    found mistakes. What comes in the major versions is in PLAN.md.
 
 ## Making a release
