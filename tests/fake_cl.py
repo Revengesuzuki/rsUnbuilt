@@ -7,7 +7,7 @@ import re, subprocess, sys
 pd = '-PD' in sys.argv
 out = ['gcc']
 for a in sys.argv[1:]:
-    if a in ('-nologo', '-d1PP', '-PD', '-Zc:preprocessor', '-wd4068'): continue
+    if a in ('-nologo', '-d1PP', '-PD', '-Zc:preprocessor', '-wd4068') or a.startswith('-Fo'): continue
     if a == '-E': out += ['-E', '-dM'] if pd else ['-E', '-dD']
     elif a == '-Zs': out.append('-fsyntax-only')
     elif a.startswith('-Tc'): out += ['-x', 'c', a[3:]]

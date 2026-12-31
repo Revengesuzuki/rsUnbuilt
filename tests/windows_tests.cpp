@@ -309,10 +309,20 @@ static void test_writers()
     b.write("a.cpp", "#ifdef X\nint x;\n#endif\n#ifdef FROM_CL\nint c;\n#endif\n#ifdef FROM_CL_TOO\nint d;\n#endif\nint a;\n");
     b.write("import.cpp", "#import <stdole2.tlb>\n#ifdef X\nint x;\n#endif\nint a;\n");
     b.write("module.cpp", "module;\n#ifdef X\nint x;\n#endif\nexport module m;\nexport int a() { return 1; }\n");
+    b.write("ixx.ixx", "module;\n#ifdef X\nint x;\n#endif\nexport module m;\n");
     b.write("h.h", "#ifdef X\nint x;\n#endif\nint h();\n");
     fs::create_directories(b.dir / "build");
     for (const char* line : {"a.cpp", "/std:c++20 /EHsc import.cpp", "/std:c++20 /interface /TP module.cpp", "/std:c++20 /internalPartition a.cpp", "/std:c++20 /exportHeader h.h", "/Fx a.cpp", "/Gm- /GL a.cpp",
-                             "/sarifOutput a.sarif a.cpp", "/Fia.i a.cpp", "/clr:pure a.cpp", "/d1reportAllClassLayout a.cpp"}) {
+                             "/sarifOutput a.sarif a.cpp", "/sarifOutput:a.sarif a.cpp", "/Fia.i a.cpp", "/clr:pure a.cpp", "/clr a.cpp", "/ZW a.cpp", "/d1reportAllClassLayout a.cpp",
+                             "/P a.cpp", "/P /Fi:a.i a.cpp", "/doc a.cpp", "/docout.xml a.cpp", "/FR a.cpp", "/FR:out.sbr a.cpp", "/Fr a.cpp", "/Fm a.cpp", "/FA /Fa a.cpp", "/FAcs a.cpp",
+                             "/Zi /Fdout.pdb a.cpp", "/ZI /Gm a.cpp", "/Zi /FS a.cpp", "/Fe:a.exe a.cpp", "/Fo:out.obj a.cpp", "/Foout\\ a.cpp", "/Fo: out.obj a.cpp",
+                             "/YcC:/none/h.h a.cpp", "/Ych.h /FIh.h /I.. a.cpp", "/Ych.h /Fpout.pch /FIh.h /I.. a.cpp", "/Yc a.cpp", "/YX a.cpp", "/analyze a.cpp", "/analyze:log out.xml a.cpp",
+                             "/analyze:autolog a.cpp", "/analyze:log:format:sarif /analyze:log out.sarif a.cpp", "/sourceDependencies out.json a.cpp", "/sourceDependencies:directives out.json a.cpp",
+                             "/std:c++20 /scanDependencies out.json a.cpp", "/experimental:log out a.cpp", "/experimental:logout a.cpp", "/std:c++20 /ifcOutput out.ifc /interface /TP module.cpp",
+                             "/std:c++20 /ifcOnly /interface /TP module.cpp", "/std:c++20 /interface /TPmodule.cpp module.cpp", "/std:c++20 /exportHeader /headerName:quote h.h", "/std:c++20 /translateInclude a.cpp",
+                             "/GL /LTCG a.cpp", "/fsanitize=address /Zi a.cpp", "/fsanitize-coverage=edge a.cpp", "/dynamicdeopt /Zi a.cpp", "/openmp:llvm a.cpp", "/LD a.cpp", "/MP4 a.cpp", "/Bt+ a.cpp", "/Bv a.cpp",
+                             "/d1reportTime a.cpp", "/d2cgsummary a.cpp", "/d1templateStats a.cpp", "/Qpar-report:2 a.cpp", "/showIncludes a.cpp", "/Zg a.cpp", "/Zs a.cpp", "/LN a.cpp", "/kernel a.cpp",
+                             "/hotpatch a.cpp", "/guard:cf a.cpp", "/Gh a.cpp", "/FC a.cpp", "/RTC1 a.cpp", "/std:c++20 ixx.ixx"}) {
         std::string name = std::string(line).substr(std::string(line).rfind(' ') + 1), rest = std::string(line).substr(0, std::string(line).size() - name.size());
         b.write("build/compile_commands.json", "[" + command(b, "build", "../" + name, "cl /nologo /c " + rest + "../" + name) + "]");
         b.write("one.rsu.json", "{\n\"format\":");
@@ -556,7 +566,9 @@ int main(int argc, char** argv)
         test_try(compiler);
         test_leaves_nothing(compiler);
     }
+#ifdef _MSC_VER // without the manifest such a name cannot be read, and record says so
     test_marks("cl", " \xc3\xbc\xc4\x9f");
+#endif
     test_planted();
     test_hostile();
     test_interrupted();
