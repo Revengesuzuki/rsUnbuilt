@@ -112,39 +112,53 @@ void drop_launcher(std::vector<std::string>& args)
 bool writes(const std::string& a)
 {
     for (const char* p : {"-ftime-trace", "-fstack-usage", "-fcallgraph-info", "-fdump-", "-save-stats", "--save-stats", "-ftest-coverage", "-fprofile-arcs",
-                          "-fdiagnostics-format=", "-fdiagnostics-add-output=", "-fdiagnostics-set-output=", "-fdeps-", "--output=", "-time=",
-                          "--write-", "--dependencies", "--user-dependencies", "-stats-file=", "-fproc-stat-report", "-gen-reproducer"})
+                          "-fdiagnostics-format=", "-fdiagnostics-add-output=", "-fdiagnostics-set-output=", "-fdeps-", "--output=", "--output-pch=", "-output-pch=", "-time=",
+                          "--write-", "--dependencies", "--user-dependencies", "-stats-file=", "-fproc-stat-report", "-gen-reproducer",
+                          "-aux-info=", "--dump", "-fopt-info", "-emit-", "--emit-", "-fcrash-diagnostics-dir",
+                          "-fixit", "-rewrite-", "-objcmt-", "-ccc-arcmt-modify", "-arcmt-"}) // Clang writes into the sources itself with these
         if (starts(a, p))
             return true;
     return a == "--coverage" || a == "-coverage";
 }
 
+// -da and its like, one letter for each dump of GCC. It finds an "a" in -dynamic and
+// in -dumpbase=x too. These three have their value in the next argument.
+bool dumps(const std::string& a) { return a.size() > 2 && starts(a, "-d") && a != "-dumpbase" && a != "-dumpbase-ext" && a != "-dumpdir"; }
+
 // The same, and the name of the file is the next argument.
 bool writes_next(const std::string& a)
 {
-    static const std::set<std::string> all = {"-o", "--output", "-MF", "-MT", "-MQ", "-MJ", "-dependency-file", "-dependency-dot", "-header-include-file", "-stack-usage-file",
-                                              "-serialize-diagnostics", "--serialize-diagnostics", "-main-file-name", "-aux-info", "-gen-cdb-fragment-path", "-diagnostic-log-file"};
+    // the backend has nothing to do here, but with -mllvm -stats it can write a file
+    static const std::set<std::string> all = {"-mllvm", "-mmlir", "-module-dependency-dir", "-o", "--output", "--output-pch", "-output-pch", "-MF", "-MT", "-MQ", "-MJ", "-dependency-file", "-dependency-dot", "-header-include-file", "-stack-usage-file",
+                                              "-serialize-diagnostics", "--serialize-diagnostics", "-serialize-diagnostic-file", "-index-store-path", "-index-unit-output-path", "-ccc-objcmt-migrate", "-ccc-arcmt-migrate", "-main-file-name", "-aux-info", "-gen-cdb-fragment-path", "-diagnostic-log-file"};
     return all.count(a) != 0;
 }
 
-// -Wp,-DX,-MD,x.d without the part that writes x.d
-std::string without_dependencies(const std::string& a)
+// What -Wp,-DX,-MD,x.d or -Xpreprocessor hands on, without the parts that write a file.
+std::vector<std::string> quiet_parts(std::vector<std::string> parts, const std::string& dir)
 {
-    std::string out = "-Wp";
-    std::vector<std::string> parts;
-    for (size_t b = 4; b <= a.size();) {
-        const size_t e = std::min(a.find(',', b), a.size());
-        parts.push_back(a.substr(b, e - b));
-        b = e + 1;
-    }
+    std::vector<std::string> out;
+    if (!expand_responses(parts, dir)) // the preprocessor of GCC opens them itself
+        return out;
     for (size_t i = 0; i < parts.size(); ++i) {
         const std::string& p = parts[i];
-        if (p == "-MD" || p == "-MMD" || p == "-MF" || p == "-MT" || p == "-MQ" || p == "-o")
+        if (p == "-MD" || p == "-MMD" || writes_next(p))
             ++i;
-        else if (!starts(p, "-M") && !starts(p, "-o"))
-            out += "," + p;
+        else if (!starts(p, "-M") && !starts(p, "-o") && !starts(p, "-W") && !writes(p) && !dumps(p) && p != "-S" && p != "-P")
+            out.push_back(p);
     }
-    return out == "-Wp" ? std::string() : out;
+    return out;
+}
+
+std::vector<std::string> split_commas(const std::string& s)
+{
+    std::vector<std::string> out;
+    for (size_t b = 0; b <= s.size();) {
+        const size_t e = std::min(s.find(',', b), s.size());
+        out.push_back(s.substr(b, e - b));
+        b = e + 1;
+    }
+    return out;
 }
 
 std::vector<std::string> plain_args(const std::vector<std::string>& in, const std::string& dir)
@@ -163,24 +177,33 @@ std::vector<std::string> plain_args(const std::vector<std::string>& in, const st
             continue;
         }
         if (a == "-Xclang" && i + 1 < in.size() && (writes_next(in[i + 1]) || writes(in[i + 1]))) {
-            i += writes_next(in[i + 1]) ? 3 : 1; // -Xclang -dependency-dot -Xclang x.dot
+            i += writes_next(in[i + 1]) ? 3 : 1; // -Xclang -dependency-dot -Xclang x.dot, or -emit-pch of CMake
             continue;
         }
-        if (a == "-Xassembler") {
+        if (a == "-Xassembler" || a == "-Xlinker") {
             ++i;
             continue;
         }
+        if (starts(a, "-Xarch_") && i + 1 < in.size()) { // the two belong together
+            if (++i; plain_args({in[0], in[i]}, dir).size() > 1)
+                out.push_back(a), out.push_back(in[i]);
+            continue;
+        }
         if (a == "-Xpreprocessor" && i + 1 < in.size()) { // -Xpreprocessor -MD -Xpreprocessor x.d
-            const std::string& p = in[++i];
-            if (p == "-MD" || p == "-MMD" || writes_next(p))
-                i += i + 1 < in.size() && in[i + 1] == a ? 2 : 0;
-            else if (!starts(p, "-M") && !starts(p, "-o") && !writes(p))
+            std::vector<std::string> parts;
+            for (; i + 1 < in.size() && in[i] == a; i += 2)
+                parts.push_back(in[i + 1]);
+            --i;
+            for (auto& p : quiet_parts(std::move(parts), dir))
                 out.push_back(a), out.push_back(p);
             continue;
         }
         if (starts(a, "-Wp,")) {
-            if (const std::string rest = without_dependencies(a); !rest.empty())
-                out.push_back(rest);
+            std::string rest;
+            for (auto& p : quiet_parts(split_commas(a.substr(4)), dir))
+                rest += "," + p;
+            if (!rest.empty())
+                out.push_back("-Wp" + rest);
             continue;
         }
         // a precompiled header hides its branches; the header itself is still included
@@ -188,12 +211,12 @@ std::vector<std::string> plain_args(const std::vector<std::string>& in, const st
             i += 3;
             continue;
         }
-        // CMake with Clang: the command that makes the precompiled header. It would not preprocess.
-        if (a == "-Xclang" && i + 1 < in.size() && in[i + 1] == "-emit-pch") {
-            ++i;
+        if (a == "-Xclang" && i + 1 < in.size()) { // the two belong together
+            if (++i; in[i] != "-S" && !starts(in[i], "-W"))
+                out.push_back(a), out.push_back(in[i]);
             continue;
         }
-        if (writes(a) || a == "--" || a == "--precompile" || a == "-fpch-preprocess")
+        if (writes(a) || (!cc1 && dumps(a)) || a == "--" || a == "--precompile" || a == "-fpch-preprocess")
             continue;
         std::error_code ec; // see expand_responses
         if (starts(a, "-fmodule-mapper=") && a.ends_with(".modmap") && !fs::exists(fs::path(dir) / a.substr(16), ec))
