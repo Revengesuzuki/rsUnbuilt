@@ -68,10 +68,15 @@ What is left for 2.0.0:
 - [x] both test programs pass on `windows-latest` with `cl.exe`, `clang-cl`, GCC and Clang
 - [x] real projects on Windows, 22 of them: `record` with `cl.exe` and `clang-cl` against each other,
       every alarm of `try` read, the files of all jobs of `plan` compiled
-- [ ] a second group of 20, after the corrections that came out of the first
-- [ ] broken, large and hostile input: `test_hostile` in `windows_tests.cpp`, and
-      `tests/hostile.py` to its end with GCC and Clang
-- [ ] the action on Windows and `ci.yml` with a Windows job, then the example project
+- [ ] both groups again with the changed program. 5 of 6 parts are read, 35 projects: 3 alarms, 2 of them
+      wrong (arrays of computed length, recognised now), no branch that `plan` found closed at the end, nothing
+      changed in any project. The part with the numbers 2, 8, 14, 20, 26, 32 and 38 is left
+- [x] broken, large and hostile input: `test_hostile` in `windows_tests.cpp`, and
+      `tests/hostile.py` to its end with GCC and Clang, 1,179 runs each
+- [x] `ci.yml` with macOS, the Windows job, the action on Windows and the exit codes
+- [ ] the example project with a Windows job
+- [ ] the numbers of `plan` in the README. Of the first 13 Linux projects compared, one plan is
+      different: 2 jobs with 20 branches, 1 job with 19 before
 - [ ] the 227 broken options again. The projects take more than four hours to build on two cores.
       1.0.1 and this branch gave the same records and the same `try` in 19 projects on Linux
 - [x] a reading of `condition`, `names`, `classify` and `report`
@@ -82,6 +87,9 @@ link. Which options need a library or one more source file, and which are broken
 function was never written? Nobody sees that before the link. To be measured first: how many of the
 missing names the project defines in a file that the build leaves out, how many a library has, and
 how many nobody has. If the last group is small, this is no major version.
+First numbers, 10 projects and 14 jobs with nothing but flags: the linker missed two names, both in
+a file of the project that the build leaves out. None was in the last group. That is too little, so
+another feature is likely.
 
 Two other ideas were measured on 31 December 2026 and dropped, with 13 projects:
 

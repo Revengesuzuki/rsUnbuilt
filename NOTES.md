@@ -392,6 +392,7 @@ or something that follows from it.
   computes. Some are out of reach on this platform and are no findings now. The
   others open when the line that computes the winner is avoided or changed.
 
+- `cl.exe` takes a zero byte for the end of the file.
 - `cl.exe` writes its messages to stdout, and with `/E` to stderr.
 - Every mark needs a `#line` behind it, and so does every `#endif`: the `#line` in a branch that is
   skipped counts for nothing, and all later lines would be wrong.
