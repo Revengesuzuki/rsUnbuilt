@@ -1,92 +1,28 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Revengesuzuki
 #include "mirror.hpp"
-#include "process.hpp"
 #include "scan.hpp"
 
 #include <algorithm>
-#include <csignal>
-#include <cstdlib>
 #include <filesystem>
 #include <fstream>
-#include <mutex>
-#include <set>
-#include <stdexcept>
-#include <thread>
-#include <unistd.h>
 
 namespace fs = std::filesystem;
 
-namespace {
-
-std::mutex lock;
-std::set<std::string> alive; // folders to remove
-
-void forget(const std::string& dir)
-{
-    std::error_code ec;
-    fs::remove_all(dir, ec); // removes links, not what they lead to
-    std::lock_guard l(lock);
-    alive.erase(dir);
-}
-
-} // namespace
-
-void Mirror::clean_up_on_signals()
-{
-    static sigset_t set;
-    sigemptyset(&set);
-    for (int s : {SIGINT, SIGTERM, SIGHUP, SIGQUIT}) {
-        struct sigaction now {};
-        if (sigaction(s, nullptr, &now) != 0 || now.sa_handler != SIG_IGN) // nohup
-            sigaddset(&set, s);
-    }
-    pthread_sigmask(SIG_BLOCK, &set, nullptr);
-    std::thread([] {
-        int s = 0;
-        sigwait(&set, &s);
-        stop_processes();
-        std::lock_guard l(lock);
-        std::error_code ec;
-        for (int again = 0; again < 3; ++again) // another thread may still be adding links
-            for (auto& d : alive)
-                fs::remove_all(d, ec);
-        _exit(128 + s);
-    }).detach();
-}
-
 Mirror::Mirror(const std::string& root, const std::string& build)
 {
-    std::string t = (fs::canonical(fs::temp_directory_path()) / "rsunbuilt-XXXXXX").string();
-    {
-        std::lock_guard l(lock);
-        if (!mkdtemp(t.data()))
-            throw std::runtime_error("cannot make a folder for temporary files");
-        alive.insert(t);
+    // a build folder inside the project is copied with it
+    if (!build.empty() && build.rfind(root + "/", 0) != 0) {
+        // side by side as they are, commands may lead from one to the other with ../
+        const auto [r, b] = std::mismatch(root.begin(), root.end(), build.begin(), build.end());
+        parent_ = root.substr(0, root.rfind('/', size_t(r - root.begin())));
+        folders_.emplace_back(build, folder_.dir() + build.substr(parent_.size()));
+        folders_.emplace_back(root, folder_.dir() + root.substr(parent_.size()));
+    } else {
+        folders_.emplace_back(root, folder_.dir() + "/root");
     }
-    dir_ = t;
-    try {
-        // a build folder inside the project is copied with it
-        if (!build.empty() && build.rfind(root + "/", 0) != 0) {
-            // side by side as they are, commands may lead from one to the other with ../
-            const auto [r, b] = std::mismatch(root.begin(), root.end(), build.begin(), build.end());
-            parent_ = root.substr(0, root.rfind('/', size_t(r - root.begin())));
-            folders_.emplace_back(build, dir_ + build.substr(parent_.size()));
-            folders_.emplace_back(root, dir_ + root.substr(parent_.size()));
-        } else {
-            folders_.emplace_back(root, dir_ + "/root");
-        }
-        for (auto& [from, to] : folders_)
-            copy(from, to);
-    } catch (...) {
-        forget(dir_);
-        throw;
-    }
-}
-
-Mirror::~Mirror()
-{
-    forget(dir_);
+    for (auto& [from, to] : folders_)
+        copy(from, to);
 }
 
 void Mirror::copy(const std::string& from, const std::string& to) const
@@ -99,7 +35,7 @@ void Mirror::copy(const std::string& from, const std::string& to) const
         const std::string twin = to + p.substr(from.size());
         if (it->is_directory(ec) && !it->is_symlink(ec)) {
             // no compiler reads .git, and the project may hold the folder for temporary files
-            if (it->path().filename() == ".git" || p == dir_)
+            if (it->path().filename() == ".git" || p == folder_.dir())
                 it.disable_recursion_pending();
             else
                 fs::create_directory(twin);
@@ -130,7 +66,7 @@ bool Mirror::redefine(const std::string& file, int line, const std::string& macr
         return false;
     // behind a linked folder is no copy but the file itself
     std::error_code ec;
-    if (const std::string folder = fs::canonical(fs::path(copy).parent_path(), ec).string(); ec || (folder + "/").rfind(dir_ + "/", 0) != 0)
+    if (const std::string folder = fs::canonical(fs::path(copy).parent_path(), ec).string(); ec || (folder + "/").rfind(folder_.dir() + "/", 0) != 0)
         return false;
     size_t b = 0;
     for (int n = 1; n < line && b != text.npos; ++n)
@@ -199,7 +135,7 @@ Command Mirror::inside(const Command& c) const
         }
     };
     if (!parent_.empty() && r.dir == parent_)
-        r.dir = dir_;
+        r.dir = folder_.dir();
     move(r.dir);
     for (size_t i = 1; i < r.args.size(); ++i) // the compiler stays where it is
         move(r.args[i]);

@@ -5,9 +5,11 @@
 #include "scan.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <filesystem>
 #include <map>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 
 namespace fs = std::filesystem;
@@ -94,7 +96,7 @@ bool fortran(std::string ext)
 // write into the home folder, and sccache stays behind as a server.
 void drop_launcher(std::vector<std::string>& args)
 {
-    static const std::set<std::string> all = {"ccache", "sccache", "distcc"};
+    static const std::set<std::string> all = {"ccache", "sccache", "distcc", "buildcache", "icecc"};
     auto assigns = [](const std::string& a) { return !starts(a, "-") && a.find('=') != a.npos && a.find('/') > a.find('='); };
     size_t i = 0; // env X=1 ccache g++, cmake -E env X=1 ccache g++
     while (i < args.size() && (args[i] == "-E" || args[i] == "env" || args[i].ends_with("/env") || assigns(args[i]) || (i == 0 && fs::path(args[0]).filename().string().starts_with("cmake"))))
@@ -230,6 +232,48 @@ std::vector<std::vector<std::string>> split_architectures(const std::vector<std:
     return out;
 }
 
+// Is one of the first words Clang, also under the name cc?
+bool is_clang(const std::vector<std::string>& args)
+{
+#ifdef __APPLE__
+    (void)args;
+    return true;
+#else
+    for (size_t i = 0; i < args.size() && (i == 0 || args[i] == "-E" || !starts(args[i], "-")); ++i) {
+        std::error_code ec;
+        fs::path p = args[i];
+        if (const char* path = std::getenv("PATH"); path && args[i].find('/') == args[i].npos) {
+            std::istringstream in(path);
+            for (std::string d; std::getline(in, d, ':');)
+                if (fs::is_regular_file(fs::path(d) / args[i], ec)) {
+                    p = fs::path(d) / args[i];
+                    break;
+                }
+        }
+        if (p.filename().string().find("clang") != std::string::npos || fs::canonical(p, ec).filename().string().find("clang") != std::string::npos)
+            return true;
+    }
+    return false;
+#endif
+}
+
+// With -fmodules Clang does not print the headers of a module, and it writes
+// what it made of them into a folder that stays. So they are read as normal
+// headers. A file with @import needs its modules, those go into a folder of ours.
+void open_modules(Command& c, const std::function<std::string()>& cache)
+{
+    if (std::none_of(c.args.begin(), c.args.end(), [](auto& a) { return a == "-fmodules" || a == "-fimplicit-modules" || a == "-fcxx-modules"; }) || !is_clang(c.args))
+        return;
+    std::erase_if(c.args, [](auto& a) { return starts(a, "-fmodules-cache-path=") || a == "-fmodules-validate-once-per-build-session"; });
+    std::string text;
+    if (read_file((fs::path(c.dir) / c.file).string(), text) && text.find("@import") != text.npos) {
+        if (cache)
+            c.args.push_back("-fmodules-cache-path=" + cache());
+        return;
+    }
+    std::erase_if(c.args, [](auto& a) { return a == "-fmodules" || a == "-fimplicit-modules" || a == "-fcxx-modules"; });
+}
+
 // Meson says -include-pch x.pch, or -include x.h with a folder that holds
 // nothing but x.h.gch. The file is there only after a build, and it was made
 // without the switches that try adds. So the header itself is read.
@@ -263,7 +307,7 @@ void open_precompiled(std::vector<std::string>& args, const std::string& dir, co
 
 } // namespace
 
-std::vector<Command> load_commands(const std::string& path)
+std::vector<Command> load_commands(const std::string& path, const std::function<std::string()>& cache)
 {
     std::string text;
     if (!read_file(path, text))
@@ -331,6 +375,7 @@ std::vector<Command> load_commands(const std::string& path)
     for (Command& c : all) {
         if (!headers.empty())
             open_precompiled(c.args, c.dir, headers);
+        open_modules(c, cache);
         for (auto& one : split_architectures(c.args)) {
             Command x = c;
             x.args = std::move(one);

@@ -97,9 +97,12 @@ int run(int argc, char** argv)
             else if (a[i] == "--allow") o.input.allow = value();
             else if (a[i] == "--expect") {
                 std::istringstream in(value());
+                const size_t before = o.input.expect.size();
                 for (std::string n; std::getline(in, n, ',');)
                     if (!n.empty())
                         o.input.expect.push_back(n);
+                if (o.input.expect.size() == before) // from an empty variable, and then no missing job would be noticed
+                    throw UsageError{"--expect needs a number or names"};
             }
             else if (report && a[i] == "--baseline") o.baseline = value();
             else if (report && a[i] == "--write-baseline") o.write_baseline = value();
@@ -131,7 +134,8 @@ int run(int argc, char** argv)
 void set_environment()
 {
     setenv("LC_ALL", "C", 1); // compiler messages in one language
-    setenv("CCACHE_DISABLE", "1", 1); // g++ can be a link to ccache, which writes into the home folder
+    for (const char* n : {"CCACHE_DISABLE", "BUILDCACHE_DISABLE"}) // g++ can be a link to ccache, which writes into the home folder
+        setenv(n, "1", 1);
     for (const char* n : {"DEPENDENCIES_OUTPUT", "SUNPRO_DEPENDENCIES"}) // GCC writes there, whatever it is asked to do
         unsetenv(n);
     if (const char* path = std::getenv("PATH")) {

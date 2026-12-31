@@ -9,6 +9,7 @@
 #include "preprocess.hpp"
 #include "process.hpp"
 #include "scan.hpp"
+#include "scratch.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -2373,6 +2374,7 @@ namespace {
 
 struct Work {
     Analysis r;
+    std::unique_ptr<Scratch> modules; // of Clang
     std::unique_ptr<Trier::Facts> facts;
     std::unique_ptr<Names> names;
     std::vector<Result> results; // one for each finding
@@ -2382,7 +2384,7 @@ struct Work {
 // such branch. False if there is nothing to go on with.
 bool try_all(const TryOptions& o, bool whole, Work& w)
 {
-    Mirror::clean_up_on_signals();
+    Scratch::clean_up_on_signals();
     const std::string& root = o.input.root;
     Analysis& r = w.r;
     std::vector<Command> commands;
@@ -2391,7 +2393,11 @@ bool try_all(const TryOptions& o, bool whole, Work& w)
         db /= "compile_commands.json";
     try {
         r = analyse(o.input);
-        commands = load_commands(db.string());
+        commands = load_commands(db.string(), [&] {
+            if (!w.modules)
+                w.modules = std::make_unique<Scratch>();
+            return w.modules->dir();
+        });
     } catch (const std::exception& e) {
         std::cerr << "rsunbuilt: " << e.what() << "\n";
         return false;
@@ -2464,8 +2470,10 @@ bool try_all(const TryOptions& o, bool whole, Work& w)
 }
 
 // Prints the commands that are no use, and says how many there are.
-size_t say_unusable(Trier::Facts& facts)
+size_t say_unusable(Work& w)
 {
+    Trier::Facts& facts = *w.facts;
+    w.modules.reset();
     facts.mirrors.clear(); // whoever reads the output may stop early, and that ends this program
     size_t bad = 0;
     for (size_t i = 0; i < facts.commands.size(); ++i)
@@ -2489,7 +2497,7 @@ int run_try(const TryOptions& o)
     const Analysis& r = w.r;
     const std::vector<Result>& results = w.results;
     auto asked = [&](size_t k) { return o.only.empty() || std::find(o.only.begin(), o.only.end(), r.findings[k].first) != o.only.end(); };
-    const size_t bad = say_unusable(*w.facts);
+    const size_t bad = say_unusable(w);
 
     size_t count[states] = {};
     for (auto& x : results)
@@ -2713,7 +2721,7 @@ int run_plan(const TryOptions& o)
     const bool usable = std::all_of(w.facts->problems.begin(), w.facts->problems.end(), [](auto& p) { return p.empty(); });
     if (usable)
         planner.run();
-    if (const size_t bad = say_unusable(*w.facts)) {
+    if (const size_t bad = say_unusable(w)) {
         std::cout << "INCOMPLETE: " << plural(bad, "command") << " could not be used, there is no plan\n";
         return 2;
     }

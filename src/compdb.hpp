@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Revengesuzuki
 #pragma once
+#include <functional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -17,6 +18,8 @@ struct Command {
 
 // Reads compile_commands.json. Repeated commands are merged.
 // Throws std::runtime_error when the file cannot be used.
-std::vector<Command> load_commands(const std::string& path);
+// cache: gives a folder for the modules of Clang, asked only when a file cannot
+// do without them.
+std::vector<Command> load_commands(const std::string& path, const std::function<std::string()>& cache = {});
 
 std::vector<std::string> split_command(const std::string& s);

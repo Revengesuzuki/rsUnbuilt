@@ -369,7 +369,7 @@ void Project::load(const std::string& root)
         const fs::path& p = it->path();
         const std::string name = p.filename().string();
         if (it->is_directory(ec)) {
-            if (name[0] == '.' || fs::exists(p / "CMakeCache.txt", ec))
+            if (name[0] == '.' || fs::exists(p / "CMakeCache.txt", ec) || fs::exists(p / ".rsunbuilt-lock", ec)) // or a copy of ours
                 it.disable_recursion_pending();
             continue;
         }

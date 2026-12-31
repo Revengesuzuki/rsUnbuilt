@@ -3,14 +3,15 @@
 #include "record.hpp"
 #include "compdb.hpp"
 #include "json.hpp"
-#include "mirror.hpp"
 #include "preprocess.hpp"
 #include "scan.hpp"
+#include "scratch.hpp"
 
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <mutex>
 #include <stdexcept>
 #include <unordered_map>
@@ -19,7 +20,7 @@ namespace fs = std::filesystem;
 
 int run_record(const RecordOptions& o)
 {
-    Mirror::clean_up_on_signals();
+    Scratch::clean_up_on_signals();
     std::error_code ec;
     const std::string root = fs::canonical(o.root, ec).string();
     if (ec) {
@@ -36,8 +37,13 @@ int run_record(const RecordOptions& o)
         db /= "compile_commands.json";
 
     std::vector<Command> commands;
+    std::unique_ptr<Scratch> modules; // of Clang
     try {
-        commands = load_commands(db.string());
+        commands = load_commands(db.string(), [&] {
+            if (!modules)
+                modules = std::make_unique<Scratch>();
+            return modules->dir();
+        });
     } catch (const std::exception& e) {
         std::cerr << "rsunbuilt: " << e.what() << "\n";
         return 2;
