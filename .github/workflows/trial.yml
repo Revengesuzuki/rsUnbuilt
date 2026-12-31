@@ -1,0 +1,29 @@
+name: Trial on Windows
+on:
+  push:
+    branches: [windows]
+    paths: ['spike.py', '.github/workflows/trial.yml']
+permissions:
+  contents: read
+concurrency:
+  group: trial
+  cancel-in-progress: true
+jobs:
+  trial:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2]
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat" >nul
+          set PATH=%VCINSTALLDIR%Tools\Llvm\x64\bin;%PATH%
+          cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=cl -DBUILD_TESTING=OFF > cmake.log || exit /b 1
+          cmake --build build > build.log || exit /b 1
+          set VCPKG_ROOT=
+          python spike.py build\rsunbuilt.exe ${{ matrix.part }} 3
