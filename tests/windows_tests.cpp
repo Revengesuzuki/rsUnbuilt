@@ -143,7 +143,7 @@ static void test_marks(const std::string& compiler, const std::string& name = {}
 static void test_try(const std::string& compiler)
 {
     Sandbox b;
-    b.write("config.h", "#pragma once\n#define SPEED 1\n#ifdef WITH_EXTRA\nstruct extra { int size; };\nint extra_size(struct extra* e);\n#endif\n");
+    b.write("config.h", "#pragma once\n#undef SPEED\n#ifdef WITH_EXTRA\nstruct extra { int size; };\nint extra_size(struct extra* e);\n#endif\n");
     b.write("a.c", "#include \"config.h\"\n"
                    "struct packet { int length; };\n"
                    "int plain(struct packet* p) { return p->length; }\n"
@@ -152,12 +152,12 @@ static void test_try(const std::string& compiler)
                    "#ifdef WITH_CALL\nint call(void) { return plain_missing(0); }\n#endif\n"
                    "#ifdef WITH_TYPE\nstatic packet_type_that_was_renamed value;\n#endif\n"
                    "#ifdef WITH_HEADER\n#include <not_installed_here.h>\n#endif\n"
-                   "#ifdef WITH_ERROR\n#error choose something else\n#endif\n"
+                   "#ifdef WITH_ERROR\nint error;\n#error choose something else\n#endif\n"
                    "#ifdef WITH_SECOND\nint second(struct extra* e) { return e->size + extra_size(e); }\n#endif\n"
                    "#ifdef WITH_FINE\nint fine(void) { return 1; }\n#endif\n"
                    "#ifdef WITH_GCC\nint gcc(int x) { return __builtin_popcount(x); }\n#endif\n"
-                   "#if SPEED == 2\nint fast(struct packet* p) { return p->speed; }\n#endif\n");
-    b.write("b.cpp", "namespace shop { struct Item { int price; }; int sell(Item); }\n"
+                   "#ifdef SPEED\nint fast(struct packet* p) { return p->speed; }\n#endif\n");
+    b.write("b.cpp", "namespace shop {\nstruct Item { int price; };\nint sell(Item);\n}\n"
                      "#ifdef WITH_SPACE\nint space() { return shop::buy(shop::Item()); }\n#endif\n"
                      "#ifdef WITH_METHOD\nint method(shop::Item i) { return i.cost(); }\n#endif\n"
                      "#ifdef WITH_CLASS\nshop::Basket basket;\n#endif\n");
@@ -170,12 +170,10 @@ static void test_try(const std::string& compiler)
     // the heading above an option
     auto under = [&](const std::string& option) {
         const size_t at = o.text.find("\n  " + option);
-        const size_t line = at == o.text.npos ? at : o.text.rfind("\n", o.text.rfind(": ", o.text.rfind("\n", at) + 1));
         size_t b2 = 0;
         for (size_t p = 0; (p = o.text.find("\n", p)) != o.text.npos && p < at; ++p)
             if (o.text[p + 1] != ' ')
                 b2 = p + 1;
-        (void)line;
         return at == o.text.npos ? std::string("nowhere") : o.text.substr(o.text[0] != ' ' && b2 == 0 ? 0 : b2, 30);
     };
     auto expect = [&](const std::string& option, const std::string& heading) {
@@ -201,7 +199,7 @@ static void test_try(const std::string& compiler)
     CHECK(o.has("in a copy of config.h:2"));
     CHECK(o.has("a.c:5: "));
     std::string text;
-    CHECK(read_file(slashes(b.dir / "config.h"), text) && text.find("#define SPEED 1\n") != text.npos);
+    CHECK(read_file(slashes(b.dir / "config.h"), text) && text.find("#undef SPEED\n") != text.npos);
 
     // the plan uses the warnings of the build
     database(b, {"a.c", "b.cpp"}, "/W4 /WX", compiler);
@@ -230,6 +228,7 @@ static void test_planted()
     CHECK(b.run({"record", "--job", "one", "-p", "build"}).code == 0);
     CHECK(!fs::exists(b.dir / "build/planted-ran") && !fs::exists(b.dir / "planted-ran"));
 
+    // What the next program loads is no matter for this test, so the rest of the PATH stays.
     fs::copy_file(self(), path.dir / "loader.exe");
     wchar_t system[MAX_PATH] = {};
     GetSystemDirectoryW(system, MAX_PATH);
@@ -260,8 +259,8 @@ static std::map<std::string, std::string> all_files(const fs::path& dir)
 static void test_leaves_nothing(const std::string& compiler)
 {
     Sandbox b, temp;
-    b.write("a.c", "#include \"config.h\"\n#ifdef X\nint x = missing;\n#endif\n#if LEVEL == 2\nint y;\n#endif\nint a;\n");
-    b.write("config.h", "#define LEVEL 1\n");
+    b.write("a.c", "#include \"config.h\"\n#ifdef X\nint x = missing;\n#endif\n#ifdef LEVEL\nint y;\n#endif\nint a;\n");
+    b.write("config.h", "#undef LEVEL\n");
     b.write(".git/config", "x");
     b.write("build/readonly.h", "#ifdef Z\nint z;\n#endif\n");
     SetFileAttributesW((b.dir / "build/readonly.h").c_str(), FILE_ATTRIBUTE_READONLY);

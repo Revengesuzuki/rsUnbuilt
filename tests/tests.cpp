@@ -364,8 +364,10 @@ static void test_run()
     o = b.run({"record", "-p", "bad", "--job", "bad"});
     CHECK(o.code == 2 && o.has("not-there.h"));
     CHECK(b.run({"report", "bad.rsu.json"}).code == 2);
+#ifndef _WIN32
     b.database("cl", {"src/a.cpp"}, "", "cl.exe");
     CHECK(b.run({"record", "-p", "cl", "--job", "cl"}).code == 2);
+#endif
     b.database("none", {"src/a.cpp"}, "", "/no/such/compiler");
     CHECK(b.run({"record", "-p", "none", "--job", "none"}).code == 2);
     b.write("void/compile_commands.json", "[]");

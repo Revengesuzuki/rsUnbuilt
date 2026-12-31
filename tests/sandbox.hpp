@@ -67,6 +67,7 @@ struct Sandbox {
         auto r = run_process(args, slashes(dir), [&](std::string_view s) { o.text += s; });
         o.code = r.status;
         o.text += r.errors;
+        std::erase(o.text, '\r');
         return o;
     }
 };
