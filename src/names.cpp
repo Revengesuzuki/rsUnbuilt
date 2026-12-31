@@ -43,6 +43,9 @@ Missing missing_names(const std::string& error)
             const bool gcc = says("has no member named");
             m.names = {gcc ? quoted.back() : quoted.front()};
             m.owner = gcc ? quoted[quoted.size() - 2] : says("in namespace") ? std::string() : quoted[1];
+            // shop::Item is written as Item where it is declared
+            if (m.owner.rfind("std::", 0) != 0 && m.owner.find_first_of("<(") == m.owner.npos && m.owner.rfind("::") != m.owner.npos)
+                m.owner.erase(0, m.owner.rfind("::") + 2);
         }
     } else if (says("undeclared") || says("unknown type name") || says("not declared") || says("not been declared") || says("does not name a type") || says("is not a member of")
                || says("implicit declaration") || says("use of unknown builtin") || says("incomplete type") || says("undefined type") || says("incomplete definition of type") || says("must use") || says("incomplete typedef") || says("incomplete element type")) {

@@ -1015,8 +1015,10 @@ private:
         return std::any_of(s.begin(), s.end(), [&](auto& x) {
             if (from_project_.count(x.first))
                 return true;
-            if (x.second)
-                return false;
+            if (x.second) { // cl.exe does not print the #undef of a macro that is not set
+                const auto& gone = names_.undefs(x.first);
+                return f_.marked && std::any_of(gone.begin(), gone.end(), [&](const Site& d) { return read_.count(d.file) != 0; });
+            }
             // -DX is gone, now #ifndef X, #define X comes to life
             const auto& all = names_.defines(x.first);
             return std::any_of(all.begin(), all.end(), [&](const Site& d) { return read_.count(d.file) != 0; });
