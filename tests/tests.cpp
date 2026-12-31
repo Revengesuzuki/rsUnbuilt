@@ -8,6 +8,7 @@
 #include "names.hpp"
 #include "process.hpp"
 #include "record.hpp"
+#include "sandbox.hpp"
 #include "scan.hpp"
 #include "try.hpp"
 
@@ -16,61 +17,9 @@
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
+#ifndef _WIN32
 #include <unistd.h>
-
-namespace fs = std::filesystem;
-
-static int failed = 0;
-#define CHECK(x) \
-    do { \
-        if (!(x)) { \
-            std::cerr << __FILE__ << ":" << __LINE__ << ": " #x "\n"; \
-            ++failed; \
-        } \
-    } while (0)
-
-// A throwaway folder with a project in it.
-struct Sandbox {
-    fs::path dir;
-    Sandbox()
-    {
-        std::string t = (fs::temp_directory_path() / "rsu-test-XXXXXX").string();
-        if (!mkdtemp(t.data()))
-            throw std::runtime_error("mkdtemp");
-        dir = fs::canonical(t);
-    }
-    ~Sandbox() { fs::remove_all(dir); }
-
-    void write(const std::string& name, const std::string& text) const
-    {
-        fs::create_directories((dir / name).parent_path());
-        std::ofstream(dir / name, std::ios::binary) << text;
-    }
-
-    void database(const std::string& build, const std::vector<std::string>& files, const std::string& flags, const std::string& compiler = CXX) const
-    {
-        std::string j = "[";
-        for (auto& f : files)
-            j += std::string(j.size() > 1 ? "," : "") + "{\"directory\": " + json_quote(dir.string()) + ", \"file\": " + json_quote(f)
-               + ", \"command\": " + json_quote(compiler + " -Wall -Wunused-macros -Werror " + flags + " -o " + f + ".o -c " + f) + "}";
-        write(build + "/compile_commands.json", j + "]");
-    }
-
-    struct Out {
-        int code;
-        std::string text;
-        bool has(const std::string& s) const { return text.find(s) != text.npos; }
-    };
-    Out run(std::vector<std::string> args) const
-    {
-        args.insert(args.begin(), TOOL);
-        Out o{};
-        auto r = run_process(args, dir.string(), [&](std::string_view s) { o.text += s; });
-        o.code = r.status;
-        o.text += r.errors;
-        return o;
-    }
-};
+#endif
 
 static void test_json()
 {
@@ -140,7 +89,7 @@ static void test_scan()
 // One command for a.c in the folder build, as it is given.
 static void one_command(const Sandbox& b, const std::vector<std::string>& args)
 {
-    std::string j = "[{\"directory\": " + json_quote((b.dir / "build").string()) + ", \"file\": \"../a.c\", \"arguments\": [";
+    std::string j = "[{\"directory\": " + json_quote(slashes(b.dir / "build")) + ", \"file\": \"../a.c\", \"arguments\": [";
     for (size_t i = 0; i < args.size(); ++i)
         j += (i ? "," : "") + json_quote(args[i]);
     b.write("build/compile_commands.json", j + "]}]");
@@ -160,10 +109,10 @@ static void test_commands()
             "[{\"directory\": \"..\", \"file\": \"a.c\", \"arguments\": [\"gcc\", \"@flags.rsp\", \"-MD\", \"-MF\", \"a.d\", \"-Wp,-MD,x.d\", \"-Wp,-DP\", \"-c\", \"a.c\"]},"
             " {\"directory\": \"..\", \"file\": \"b.c\", \"command\": \"C:/x/CL.exe /c b.c\"},"
             " {\"directory\": \"..\", \"file\": \"c.rc\", \"command\": \"windres c.rc\"}]");
-    auto c = load_commands((b.dir / "db").string() + "/compile_commands.json");
+    auto c = load_commands(slashes(b.dir / "db") + "/compile_commands.json");
     CHECK(c.size() == 3);
     CHECK(c[0].args == (std::vector<std::string>{"gcc", "-DFROM_FILE", "-Wp,-DP", "a.c"}));
-    CHECK(!c[1].problem.empty());
+    CHECK(c[1].style == Style::Cl && c[1].args == (std::vector<std::string>{"C:/x/CL.exe", "b.c"}));
     CHECK(c[2].skip);
 
     // what CMake writes for C++ modules, and options that would leave files behind
@@ -174,7 +123,7 @@ static void test_commands()
             " {\"directory\": \"..\", \"file\": \"c.c\", \"command\": \"gcc --coverage -ftime-trace=x -fstack-usage -fdump-tree-all -fdiagnostics-format=json -aux-info c.txt -c c.c\"},"
             " {\"directory\": \"..\", \"file\": \"d.F95\", \"command\": \"gfortran -c d.F95\"},"
             " {\"directory\": \"..\", \"file\": \"e.c\", \"command\": \"/usr/bin/cmake -E env X=1 gcc -c e.c\"}]");
-    c = load_commands((b.dir / "mod").string() + "/compile_commands.json");
+    c = load_commands(slashes(b.dir / "mod") + "/compile_commands.json");
     CHECK(c.size() == 5);
     CHECK(c[4].args == (std::vector<std::string>{"/usr/bin/cmake", "-E", "env", "X=1", "gcc", "e.c"}));
     CHECK(c[0].args == (std::vector<std::string>{"g++", "-fmodules-ts", "-x", "c++", "a.cpp"}));
@@ -186,7 +135,7 @@ static void test_commands()
     b.write("fat/compile_commands.json",
             "[{\"directory\": \"..\", \"file\": \"a.c\", \"command\": \"clang -arch x86_64 -DP -arch arm64 -c a.c\"},"
             " {\"directory\": \"..\", \"file\": \"b.c\", \"command\": \"clang -arch arm64 -arch arm64 -c b.c\"}]");
-    c = load_commands((b.dir / "fat").string() + "/compile_commands.json");
+    c = load_commands(slashes(b.dir / "fat") + "/compile_commands.json");
     CHECK(c.size() == 3);
     CHECK(c[0].args == (std::vector<std::string>{"clang", "-arch", "x86_64", "-DP", "a.c"}));
     CHECK(c[1].args == (std::vector<std::string>{"clang", "-arch", "arm64", "-DP", "a.c"}));
@@ -229,9 +178,9 @@ static void test_precompiled()
         CHECK(!fs::exists(b.dir / "p"));
     }
     // CMake has a header of its own that includes the others, next to an empty source file
-    b.write("db/pch.hxx", "#include \"" + (b.dir / "pch/all.h").string() + "\"\n");
+    b.write("db/pch.hxx", "#include \"" + slashes(b.dir / "pch/all.h") + "\"\n");
     b.write("db/pch.hxx.cxx", "/* made by CMake */\n");
-    const std::string pch = "-include " + (b.dir / "db/pch.hxx").string();
+    const std::string pch = "-include " + slashes(b.dir / "db/pch.hxx");
 #ifdef __clang__
     const std::string flags = "-Xclang -emit-pch -Xclang -include -Xclang db/pch.hxx -x c++-header -o db/pch.hxx.pch";
 #else
@@ -294,7 +243,7 @@ static void test_rule()
     b.write("parts.h", parts);
     b.write("table.inc", "#ifdef GET_NAMES\nint c;\n#endif\n#undef GET_NAMES\n");
     Project p;
-    p.load(b.dir.string());
+    p.load(slashes(b.dir));
     const Scan& s = p.sources.at("a.c");
     auto at = [&](int line) {
         for (size_t i = 0; i < s.branches.size(); ++i)
@@ -341,7 +290,7 @@ static void test_rule()
     b.write("abstract.h", "// how it looks\n#undef LIB_ABSTRACT_\n#ifdef LIB_ABSTRACT_\nclass list;\n#ifdef INNER\nint i;\n#endif\n\n#endif // LIB_ABSTRACT_\n\n");
     b.write("switch.c", "#undef NOISY\n#ifdef NOISY\nint n;\n#endif\nint code;\n");
     Project q;
-    q.load(b.dir.string());
+    q.load(slashes(b.dir));
     CHECK(q.judge(q.sources.at("abstract.h"), 0, {}, {}, {}).kind == Kind::Constant);
     CHECK(q.judge(q.sources.at("switch.c"), 0, {}, {}, {}).kind == Kind::Option);
     CHECK(p.declared("WITH_X") == "CMakeLists.txt:1");
@@ -374,7 +323,7 @@ static void test_run()
     CHECK(!o.has("FAST"));
     CHECK(o.has("1 option never built"));
     std::string text;
-    CHECK(read_file((b.dir / "out.json").string(), text));
+    CHECK(read_file(slashes(b.dir / "out.json"), text));
     Json j = Json::parse(text);
     CHECK(j["complete"].boolean && j["findings"].items.size() == 1 && j["findings"].items[0]["option"].str == "TRACE");
 
@@ -398,7 +347,7 @@ static void test_run()
     fs::create_directories(b.dir / "empty");
     CHECK(b.run({"report", "empty"}).code == 2);
 
-    CHECK(read_file((b.dir / "r/two.rsu.json").string(), text));
+    CHECK(read_file(slashes(b.dir / "r/two.rsu.json"), text));
     b.write("r/two.rsu.json", text.substr(0, text.size() / 2));
     o = b.run({"report", "r"});
     CHECK(o.code == 2 && o.has("INCOMPLETE") && !o.has("no never-built option"));
@@ -748,7 +697,7 @@ static void test_try_harder()
 
     // the project was not touched and the copy is gone
     std::string text;
-    CHECK(read_file((b.dir / "config.h").string(), text) && text.find("#define SPEED 1 /*") != text.npos);
+    CHECK(read_file(slashes(b.dir / "config.h"), text) && text.find("#define SPEED 1 /*") != text.npos);
 }
 
 // What is missing has to come from the user, a configure script or another place.
@@ -1124,7 +1073,7 @@ static void test_other_choice()
     // no choice, a mistake: the name is taken whatever is switched off
     b.write("twice.cpp", "#define ANY_CPU 1\nstruct twice { int a; };\n#ifdef ANY_CPU\nstruct other { int a; };\n#endif\n"
                            "#ifdef WITH_TWICE\nstruct twice { long a; };\n#endif\nother* o;\n");
-    b.database("one", {"history.cpp", "bessel.cpp", "beta.cpp", "twice.cpp"}, "-isystem " + lib.dir.string());
+    b.database("one", {"history.cpp", "bessel.cpp", "beta.cpp", "twice.cpp"}, "-isystem " + slashes(lib.dir));
     CHECK(b.run({"record", "-p", "one", "--job", "one"}).code == 0);
     auto o = b.run({"try", "one.rsu.json", "-p", "one"});
     CHECK(o.has("  OWN_HISTORY  (-DOWN_HISTORY with -UHAVE_LIBTEXT"));
@@ -1188,19 +1137,19 @@ static void test_hostile()
     for (const char* flags : {"--output a.x", "--output=a.x", "-Wp,-w,-MD,a.x", "-Wp,-MMD,a.x", "--write-dependencies", "--write-user-dependencies", "-time=a.x",
                               "-Xclang -dependency-dot -Xclang a.x", "-Xclang -header-include-file -Xclang a.x", "-Xclang -stats-file=a.x", "-fproc-stat-report=a.x"}) {
         fs::create_directories(b.dir / "build");
-        b.write("build/compile_commands.json", "[{\"directory\": " + json_quote((b.dir / "build").string()) + ", \"file\": \"../a.c\", \"command\": " + json_quote(std::string(CXX) + " " + flags + " -c ../a.c") + "}]");
+        b.write("build/compile_commands.json", "[{\"directory\": " + json_quote(slashes(b.dir / "build")) + ", \"file\": \"../a.c\", \"command\": " + json_quote(std::string(CXX) + " " + flags + " -c ../a.c") + "}]");
         b.write("build/a.x", "mine");
         CHECK(b.run({"record", "--job", "one", "-p", "build"}).code == 0);
         CHECK(b.run({"try", "one.rsu.json", "-p", "build"}).code == 0);
         std::string text;
-        CHECK(read_file((b.dir / "build/a.x").string(), text) && text == "mine");
+        CHECK(read_file(slashes(b.dir / "build/a.x"), text) && text == "mine");
         CHECK(listing("build") == "a.x compile_commands.json ");
         if (failed)
             std::cerr << "with " << flags << "\n";
         fs::remove_all(b.dir / "build");
     }
-    CHECK(!load_commands((b.write("build/compile_commands.json", "[{\"file\": \"a.c\", \"command\": \"@empty.rsp\", \"directory\": \"..\"}]"), (b.dir / "build/compile_commands.json").string()))[0].problem.empty());
-    CHECK(!load_commands((b.write("build/compile_commands.json", "[{\"file\": \"a.c\", \"command\": \"cc @again.rsp\", \"directory\": \"..\"}]"), (b.dir / "build/compile_commands.json").string()))[0].problem.empty());
+    CHECK(!load_commands((b.write("build/compile_commands.json", "[{\"file\": \"a.c\", \"command\": \"@empty.rsp\", \"directory\": \"..\"}]"), slashes(b.dir / "build/compile_commands.json")))[0].problem.empty());
+    CHECK(!load_commands((b.write("build/compile_commands.json", "[{\"file\": \"a.c\", \"command\": \"cc @again.rsp\", \"directory\": \"..\"}]"), slashes(b.dir / "build/compile_commands.json")))[0].problem.empty());
 
     // conditions that no person writes
     std::string many;
@@ -1222,7 +1171,7 @@ static void test_hostile()
     deep.insert(deep.find("#endif"), "int x;\n");
     b.write("h.c", deep);
     b.write("one.rsu.json", "{\"format\": 1, \"job\": \"one\", \"commands\": 1, \"files\": {\"h.c\": {\"hash\": \"" + source_hash(deep) + "\", \"entered\": []}}, \"macros\": {}, \"complete\": true}");
-    CHECK(run_process({"sh", "-c", "ulimit -s 512; exec \"$0\" report one.rsu.json", TOOL}, b.dir.string(), [](std::string_view) {}).status == 1);
+    CHECK(run_process({"sh", "-c", "ulimit -s 512; exec \"$0\" report one.rsu.json", TOOL}, slashes(b.dir), [](std::string_view) {}).status == 1);
     fs::remove(b.dir / "h.c");
 
     // a record names files, and they have to be in the project
@@ -1237,7 +1186,7 @@ static void test_hostile()
     for (int i = 0; i < 300; ++i)
         j += std::string(i ? "," : "") + "{\"file\": \"a.c\", \"command\": \"false -DN=" + std::to_string(i) + "\"}";
     b.write("build/compile_commands.json", j + "]");
-    auto r = run_process({"sh", "-c", "ulimit -v 900000; exec \"$0\" record --job many -p build -j 1000", TOOL}, b.dir.string(), [](std::string_view) {});
+    auto r = run_process({"sh", "-c", "ulimit -v 900000; exec \"$0\" record --job many -p build -j 1000", TOOL}, slashes(b.dir), [](std::string_view) {});
     CHECK(r.status == 2); // and not 134, which is a crash
 #endif
 }
@@ -1261,7 +1210,7 @@ static void test_plan()
     CHECK(o.has("change conf.h:1  #define IN_HEADER 1"));
     CHECK(o.has("3 more jobs would build 6 of 9 branches that no job builds"));
     std::string text;
-    CHECK(read_file((b.dir / "plan.json").string(), text));
+    CHECK(read_file(slashes(b.dir / "plan.json"), text));
     const Json j = Json::parse(text);
     CHECK(j["jobs"].items.size() == 3 && j["left"].items.size() == 3);
     std::string all;
@@ -1273,7 +1222,7 @@ static void test_plan()
         if (!x["changes"].items.empty())
             continue;
         b.database("more", {"a.c", "b.c"}, "-x c " + flags); // the job, as somebody would add it
-        CHECK(run_process({"sh", "-c", std::string(CXX) + " -x c -Wall -Werror -fsyntax-only " + flags + " a.c b.c"}, b.dir.string(), [](std::string_view) {}).status == 0);
+        CHECK(run_process({"sh", "-c", std::string(CXX) + " -x c -Wall -Werror -fsyntax-only " + flags + " a.c b.c"}, slashes(b.dir), [](std::string_view) {}).status == 0);
         CHECK(b.run({"record", "--job", name, "-p", "more"}).code == 0);
         records.push_back(name + ".rsu.json");
     }
@@ -1299,24 +1248,24 @@ static void test_leaves_nothing()
     Sandbox b;
     b.write("a.c", "#ifdef OPT\nint x;\n#endif\nint y;\n");
     auto both = [&](const std::string& before) { // as the shell starts it
-        return run_process({"sh", "-c", before + " \"$0\" record --job one -p build && " + before + " \"$0\" try one.rsu.json -p build", TOOL}, b.dir.string(), [](std::string_view) {}).status;
+        return run_process({"sh", "-c", before + " \"$0\" record --job one -p build && " + before + " \"$0\" try one.rsu.json -p build", TOOL}, slashes(b.dir), [](std::string_view) {}).status;
     };
     // a cache writes into the home folder, or stays behind as a server
     for (const char* name : {"ccache", "sccache", "distcc", "buildcache", "icecc"}) {
-        script(b, name, "echo x > " + (b.dir / "launched").string() + "\nexec \"$@\"\n");
-        one_command(b, {(b.dir / name).string(), CXX, "-c", "../a.c"});
+        script(b, name, "echo x > " + slashes(b.dir / "launched") + "\nexec \"$@\"\n");
+        one_command(b, {slashes(b.dir / name), CXX, "-c", "../a.c"});
         CHECK(both("") == 0);
         CHECK(!fs::exists(b.dir / "launched"));
-        one_command(b, {"env", "X=1", (b.dir / name).string(), CXX, "-c", "../a.c"});
+        one_command(b, {"env", "X=1", slashes(b.dir / name), CXX, "-c", "../a.c"});
         CHECK(both("") == 0);
         CHECK(!fs::exists(b.dir / "launched"));
         fs::remove(b.dir / "launched");
     }
-    script(b, "masked", "echo \"$CCACHE_DISABLE\" > " + (b.dir / "seen").string() + "\nexec " CXX " \"$@\"\n"); // g++ can be a link to ccache
-    one_command(b, {(b.dir / "masked").string(), "-c", "../a.c"});
+    script(b, "masked", "echo \"$CCACHE_DISABLE\" > " + slashes(b.dir / "seen") + "\nexec " CXX " \"$@\"\n"); // g++ can be a link to ccache
+    one_command(b, {slashes(b.dir / "masked"), "-c", "../a.c"});
     CHECK(both("") == 0);
     std::string text;
-    CHECK(read_file((b.dir / "seen").string(), text) && text == "1\n");
+    CHECK(read_file(slashes(b.dir / "seen"), text) && text == "1\n");
 
     // GCC takes orders to write from the environment
     one_command(b, {CXX, "-c", "../a.c"});
@@ -1350,24 +1299,24 @@ static void test_interrupted()
     b.write("conf.h", "#undef OPT\n");
     fs::create_directories(b.dir / "tmp");
     script(b, "slow", "case \"$PWD $*\" in *$WHEN*) sleep 300 & echo $! > pid.new; mv pid.new pid; wait;; esac\nexec " CXX " \"$@\"\n");
-    one_command(b, {(b.dir / "slow").string(), "-c", "../a.c"});
+    one_command(b, {slashes(b.dir / "slow"), "-c", "../a.c"});
     auto stopped = [&](const std::string& when, const std::string& command) {
         const std::string tests = "(TMPDIR=\"$PWD/tmp\" WHEN=\"" + when + "\" exec \"$0\" " + command + ") & p=$!; n=0; while [ ! -s build/pid ] && [ $n -lt 200 ]; do sleep 0.1; n=$((n + 1)); done; "
                                   "kill -TERM $p; wait $p; [ $? = 143 ] || exit 3; sleep 0.3; s=$(ps -o stat= -p $(cat build/pid)); rm build/pid; case \"$s\" in ''|Z*) ;; *) exit 4;; esac; [ -z \"$(ls tmp)\" ] || exit 5";
-        return run_process({"sh", "-c", tests, TOOL}, b.dir.string(), [](std::string_view) {}).status;
+        return run_process({"sh", "-c", tests, TOOL}, slashes(b.dir), [](std::string_view) {}).status;
     };
     CHECK(stopped("-E", "record --job one -p build") == 0);
-    CHECK(run_process({"sh", "-c", "WHEN=never \"$0\" record --job one -p build", TOOL}, b.dir.string(), [](std::string_view) {}).status == 0);
+    CHECK(run_process({"sh", "-c", "WHEN=never \"$0\" record --job one -p build", TOOL}, slashes(b.dir), [](std::string_view) {}).status == 0);
     CHECK(stopped("/rsunbuilt-", "try one.rsu.json -p build") == 0);
 
     // nobody answers
     patience = 1;
-    const auto r = run_process({"sh", "-c", "echo early >&2; sleep 300"}, b.dir.string(), [](std::string_view) {});
+    const auto r = run_process({"sh", "-c", "echo early >&2; sleep 300"}, slashes(b.dir), [](std::string_view) {});
     CHECK(r.status != 0 && r.errors.find("error: no answer") != std::string::npos);
-    const auto quiet = run_process({"sh", "-c", "exec >/dev/null 2>&1; sleep 300"}, b.dir.string(), [](std::string_view) {});
+    const auto quiet = run_process({"sh", "-c", "exec >/dev/null 2>&1; sleep 300"}, slashes(b.dir), [](std::string_view) {});
     CHECK(quiet.status != 0);
     patience = 900;
-    CHECK(run_process({"sh", "-c", "mkfifo build/pipe"}, b.dir.string(), [](std::string_view) {}).status == 0);
+    CHECK(run_process({"sh", "-c", "mkfifo build/pipe"}, slashes(b.dir), [](std::string_view) {}).status == 0);
     one_command(b, {CXX, "@pipe", "-c", "../a.c"});
     CHECK(b.run({"record", "--job", "one", "-p", "build"}).code == 2);
 }
@@ -1385,7 +1334,7 @@ static void test_keeps_files()
     std::string text;
     for (std::vector<std::string> args : {std::vector<std::string>{"record", "--job", "one", "-p", "build", "-o", "a.c"}, {"report", "one.rsu.json", "--json", "a.c"}, {"report", "one.rsu.json", "--write-baseline", "a.c"}}) {
         CHECK(b.run(args).code == 2);
-        CHECK(read_file((b.dir / "a.c").string(), text) && text == source);
+        CHECK(read_file(slashes(b.dir / "a.c"), text) && text == source);
         b.write("a.c", source);
     }
     for (int i = 0; i < 2; ++i) {
@@ -1408,7 +1357,7 @@ static void test_no_orders()
     Sandbox b;
     const std::string bad = "a\n  ::error::one\r::error::two\n\xc2\xa0::error::three\n##[error]four\x1b[2J.c";
     b.write(bad, "#ifdef OPT\nint x;\n#endif\nint y;\n");
-    b.write("build/compile_commands.json", "[{\"directory\": " + json_quote(b.dir.string()) + ", \"file\": " + json_quote(bad) + ", \"arguments\": [" + json_quote(CXX) + ", \"-c\", " + json_quote(bad) + "]},"
+    b.write("build/compile_commands.json", "[{\"directory\": " + json_quote(slashes(b.dir)) + ", \"file\": " + json_quote(bad) + ", \"arguments\": [" + json_quote(CXX) + ", \"-c\", " + json_quote(bad) + "]},"
                                                "{\"directory\": \".\", \"file\": \"b\\n::error::gone.c\", \"arguments\": [\"/no\\n::error::such\", \"-c\"]}]");
     std::string all = b.run({"record", "--job", "one\n::error::job", "-p", "build", "-o", "one.rsu.json"}).text;
     for (std::vector<std::string> args : {std::vector<std::string>{"report", "one.rsu.json", "--github", "--all"}, {"try", "one.rsu.json", "-p", "build"}, {"report", "::error::x"}, {"::error::y"}})
@@ -1448,11 +1397,11 @@ static void test_links()
     CHECK(b.run({"record", "--job", "one", "-p", "build"}).code == 0);
     auto o = b.run({"try", "one.rsu.json", "-p", "build"});
     CHECK(o.code == 1 && o.has("OPT  (-DOPT in a copy of conf.h:1"));
-    Mirror m(b.dir.string(), "");
-    CHECK(!m.redefine((b.dir / "out/o.h").string(), 1, "OPT", 2)); // that would be the file itself
+    Mirror m(slashes(b.dir), "");
+    CHECK(!m.redefine(slashes(b.dir / "out/o.h"), 1, "OPT", 2)); // that would be the file itself
     std::string text;
-    CHECK(read_file((other.dir / "o.h").string(), text) && text == "#define OPT 1\n");
-    CHECK(read_file((b.dir / "real/conf.h").string(), text) && text == "#undef OPT\n");
+    CHECK(read_file(slashes(other.dir / "o.h"), text) && text == "#define OPT 1\n");
+    CHECK(read_file(slashes(b.dir / "real/conf.h"), text) && text == "#undef OPT\n");
 }
 
 // Names that a script lists in a header, and headers that say that they were read.
@@ -1521,7 +1470,7 @@ static void test_modules()
     // this one needs them
     b.write("a.c", "@import lib;\n#ifdef OPT\nint x;\n#endif\nint y = sizeof(lib());\n");
     one_command(b, {CXX, "-x", "objective-c", "-fmodules", "-fmodules-cache-path=cache", "-I../lib", "-c", "../a.c"});
-    CHECK(run_process({"sh", "-c", "export TMPDIR=\"$PWD/tmp\"; \"$0\" record --job one -p build && \"$0\" try one.rsu.json -p build", TOOL}, b.dir.string(), [](std::string_view) {}).status == 0);
+    CHECK(run_process({"sh", "-c", "export TMPDIR=\"$PWD/tmp\"; \"$0\" record --job one -p build && \"$0\" try one.rsu.json -p build", TOOL}, slashes(b.dir), [](std::string_view) {}).status == 0);
     CHECK(!fs::exists(b.dir / "build/cache") && fs::is_empty(b.dir / "tmp"));
 #endif
 }
@@ -1536,12 +1485,12 @@ static void test_left_behind()
     b.write("tmp/rsunbuilt-abcdeg/.rsunbuilt-lock", "of somebody else\n");
     fs::create_directory_symlink("rsunbuilt-abcdeg", b.dir / "tmp/rsunbuilt-abcdeh");
     script(b, "slow", "case \"$PWD $*\" in *$WHEN*) echo x > pid; sleep 3;; esac\nexec " CXX " \"$@\"\n");
-    one_command(b, {(b.dir / "slow").string(), "-c", "../a.c"});
+    one_command(b, {slashes(b.dir / "slow"), "-c", "../a.c"});
     const std::string tests = "export TMPDIR=\"$PWD/tmp\"; WHEN=nowhere \"$0\" record --job one -p build || exit 2; "
                               "(WHEN=/rsunbuilt- exec \"$0\" try one.rsu.json -p build) & p=$!; n=0; while [ $(ls tmp | wc -l) -lt 4 ] || [ -z \"$(find tmp -name pid)\" ]; do sleep 0.1; n=$((n + 1)); [ $n -lt 100 ] || exit 3; done; "
                               "WHEN=nowhere \"$0\" try one.rsu.json -p build; [ $(ls tmp | wc -l) = 4 ] || exit 4; " // in use
                               "kill -9 $p; WHEN=nowhere \"$0\" try one.rsu.json -p build; [ \"$(echo $(ls tmp))\" = 'rsunbuilt-abcdef rsunbuilt-abcdeg rsunbuilt-abcdeh' ] || exit 5";
-    CHECK(run_process({"sh", "-c", tests, TOOL}, b.dir.string(), [](std::string_view) {}).status == 0);
+    CHECK(run_process({"sh", "-c", tests, TOOL}, slashes(b.dir), [](std::string_view) {}).status == 0);
     CHECK(fs::exists(b.dir / "tmp/rsunbuilt-abcdef/keep") && fs::exists(b.dir / "tmp/rsunbuilt-abcdeg/.rsunbuilt-lock"));
 }
 
@@ -1572,6 +1521,9 @@ int main()
     test_line_directive();
     test_other_choice();
     test_next_to_the_option();
+    test_made_by_the_build();
+    test_last_resort();
+#ifndef _WIN32 // these need a shell, windows_tests.cpp has its own
     test_hostile();
     test_links();
     test_plan();
@@ -1579,10 +1531,9 @@ int main()
     test_interrupted();
     test_keeps_files();
     test_no_orders();
-    test_made_by_the_build();
-    test_last_resort();
     test_modules();
     test_left_behind();
+#endif
     if (failed)
         std::cerr << failed << " checks failed\n";
     return failed != 0;

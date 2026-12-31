@@ -1,0 +1,412 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Revengesuzuki
+// What only Windows has: cl.exe, clang-cl, its programs, DLLs, links and signals.
+#include "mirror.hpp"
+#include "msvc.hpp"
+#include "record.hpp"
+#include "sandbox.hpp"
+#include "scan.hpp"
+#include "scratch.hpp"
+#include "try.hpp"
+
+#include <algorithm>
+#include <map>
+#include <set>
+
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+
+// This program also plays a compiler, by the name of its file.
+static fs::path self()
+{
+    wchar_t name[1024] = {};
+    GetModuleFileNameW(nullptr, name, 1023);
+    return name;
+}
+
+static int play(const std::string& name)
+{
+    if (name == "slow-cl.exe" || name == "clang-slow.exe") { // says that it runs and waits
+        std::ofstream("started") << "x";
+        Sleep(120000);
+        return 0;
+    }
+    if (name == "loader.exe") { // a program that asks for a DLL without a path
+        std::ofstream("loaded") << (LoadLibraryW(L"rsu-planted.dll") ? "yes" : "no");
+        return 1;
+    }
+    std::ofstream(self().parent_path() / "planted-ran") << "x"; // cl.exe in a folder of the project
+    return 0;
+}
+
+static std::string command(const Sandbox& b, const std::string& dir, const std::string& file, const std::string& line)
+{
+    return "{\"directory\": " + json_quote(slashes(b.dir / dir)) + ", \"file\": " + json_quote(file) + ", \"command\": " + json_quote(line) + "}";
+}
+
+static void database(const Sandbox& b, const std::vector<std::string>& files, const std::string& flags, const std::string& compiler)
+{
+    std::string j = "[";
+    for (auto& f : files)
+        j += (j.size() > 1 ? "," : "") + command(b, "build", "../" + f, compiler + "  /nologo /W3 /O2 /MD " + flags + " /Zi /FS /Fo" + "x.obj /Fdx.pdb /c ..\\" + f);
+    b.write("build/compile_commands.json", j + "]");
+}
+
+static std::set<int> entered(const Sandbox& b, const std::string& record, const std::string& file)
+{
+    const Record r = read_record(slashes(b.dir / record));
+    const auto x = r.files.find(file);
+    return x == r.files.end() ? std::set<int>{-1} : x->second.entered;
+}
+
+static const char* const tricky =
+    "#include <stddef.h>\n"            // 1
+    "#include \"guard.h\"\n"
+    "#include \"once.h\"\n"
+    "#define EMPTY(x)\n"
+    "#if A == 1\n"                     // 5 entered, only a #define
+    "#define ONLY_DEFINE 1\n"
+    "#endif\n"
+    "#if A == 2\n"                     // 8
+    "#define NOT_DEFINED 1\n"
+    "#endif\n"
+    "#if A\n"                          // 11 entered, only an empty macro
+    "EMPTY(1)\n"
+    "#endif\n"
+    "#ifdef NEVER_C\n"                 // 14
+    "EMPTY(2)\n"
+    "#endif\n"
+    "#ifdef A\n"                       // 17 entered, a header that is not read again
+    "#include \"guard.h\"\n"
+    "#endif\n"
+    "#ifdef A\n"                       // 20 entered, the same with #pragma once
+    "#include \"once.h\"\n"
+    "#endif\n"
+    "#ifdef NEVER_D\n"                 // 23
+    "#include \"once.h\"\n"
+    "#endif\n"
+    "#if defined(A) && \\\n"           // 26 entered
+    "    A /* a comment that\n"
+    " goes on */\n"
+    "int two_lines;\n"
+    "#elif B /* another\n"             // 30
+    " one */\n"
+    "int b;\n"
+    "#else\n"                          // 33
+    "int c;\n"
+    "#endif\n"
+    "int f(int a, int b);\n"
+    "int g(void) { return f(1,\n"
+    "#ifdef A\n"                       // 38 entered, inside a call
+    "  2\n"
+    "#else\n"
+    "  3\n"
+    "#endif\n"
+    "  ); }\n"
+    "#if __LINE__ == 44\n"             // 44 entered, the lines keep their numbers
+    "int right_line;\n"
+    "#endif\n"
+    "#ifdef _MSC_VER\n"                // 47 entered
+    "int msc;\n"
+    "#endif\n";
+
+static void test_marks(const std::string& compiler, const std::string& name = {})
+{
+    Sandbox b(name);
+    b.write("a.c", tricky);
+    b.write("inc dir/guard.h", "#ifndef GUARD_H\n#define GUARD_H\n#ifdef WITH_X\nint x;\n#endif\n#endif\n");
+    b.write("inc dir/once.h", "#pragma once\r\n#if A > 0 // yes\r\n#define FROM_ONCE 2\r\n#endif\r\n");
+    database(b, {"a.c"}, "-DA=1 /I\"" + (b.dir / "inc dir").string() + "\"", compiler);
+    const std::string before = slashes(b.dir);
+    auto o = b.run({"record", "--job", "one", "-p", "build"});
+    CHECK(o.code == 0);
+    if (o.code)
+        std::cerr << compiler << ": " << o.text;
+    CHECK(entered(b, "one.rsu.json", "a.c") == (std::set<int>{5, 11, 17, 20, 26, 38, 44, 47}));
+    for (int l : entered(b, "one.rsu.json", "a.c"))
+        std::cerr << l << " ";
+    std::cerr << compiler << " " << name << "\n";
+    CHECK(entered(b, "one.rsu.json", "inc dir/guard.h") == (std::set<int>{1}));
+    CHECK(entered(b, "one.rsu.json", "inc dir/once.h") == (std::set<int>{2}));
+    const Record r = read_record(slashes(b.dir / "one.rsu.json"));
+    CHECK(r.macros.count("A") && r.macros.at("A") == 4);
+    CHECK(r.macros.count("_MSC_VER") && r.macros.at("_MSC_VER") == 1);
+    CHECK(r.macros.count("GUARD_H") && r.macros.at("GUARD_H") == 8);
+    o = b.run({"report", "one.rsu.json"});
+    CHECK(o.code == 1 && o.has("WITH_X") && o.has("NEVER_C") && !o.has("_MSC_VER"));
+    CHECK(!fs::exists(b.dir / "build/x.obj") && !fs::exists(b.dir / "build/x.pdb") && !fs::exists(b.dir / "build/vc140.pdb"));
+}
+
+static void test_try(const std::string& compiler)
+{
+    Sandbox b;
+    b.write("config.h", "#pragma once\n#define SPEED 1\n#ifdef WITH_EXTRA\nstruct extra { int size; };\nint extra_size(struct extra* e);\n#endif\n");
+    b.write("a.c", "#include \"config.h\"\n"
+                   "struct packet { int length; };\n"
+                   "int plain(struct packet* p) { return p->length; }\n"
+                   "#ifdef WITH_MEMBER\nint member(struct packet* p) { return p->size; }\n#endif\n"
+                   "#ifdef WITH_NAME\nint name(void) { return length_of_all; }\n#endif\n"
+                   "#ifdef WITH_CALL\nint call(void) { return plain_missing(0); }\n#endif\n"
+                   "#ifdef WITH_TYPE\nstatic packet_type_that_was_renamed value;\n#endif\n"
+                   "#ifdef WITH_HEADER\n#include <not_installed_here.h>\n#endif\n"
+                   "#ifdef WITH_ERROR\n#error choose something else\n#endif\n"
+                   "#ifdef WITH_SECOND\nint second(struct extra* e) { return e->size + extra_size(e); }\n#endif\n"
+                   "#ifdef WITH_FINE\nint fine(void) { return 1; }\n#endif\n"
+                   "#ifdef WITH_GCC\nint gcc(int x) { return __builtin_popcount(x); }\n#endif\n"
+                   "#if SPEED == 2\nint fast(struct packet* p) { return p->speed; }\n#endif\n");
+    b.write("b.cpp", "namespace shop { struct Item { int price; }; int sell(Item); }\n"
+                     "#ifdef WITH_SPACE\nint space() { return shop::buy(shop::Item()); }\n#endif\n"
+                     "#ifdef WITH_METHOD\nint method(shop::Item i) { return i.cost(); }\n#endif\n"
+                     "#ifdef WITH_CLASS\nshop::Basket basket;\n#endif\n");
+    database(b, {"a.c", "b.cpp"}, "", compiler);
+    auto o = b.run({"record", "--job", "one", "-p", "build"});
+    CHECK(o.code == 0);
+    o = b.run({"try", "one.rsu.json", "-p", "build"});
+    std::cerr << compiler << "\n" << o.text;
+    CHECK(o.code == 1);
+    // the heading above an option
+    auto under = [&](const std::string& option) {
+        const size_t at = o.text.find("\n  " + option);
+        const size_t line = at == o.text.npos ? at : o.text.rfind("\n", o.text.rfind(": ", o.text.rfind("\n", at) + 1));
+        size_t b2 = 0;
+        for (size_t p = 0; (p = o.text.find("\n", p)) != o.text.npos && p < at; ++p)
+            if (o.text[p + 1] != ' ')
+                b2 = p + 1;
+        (void)line;
+        return at == o.text.npos ? std::string("nowhere") : o.text.substr(o.text[0] != ' ' && b2 == 0 ? 0 : b2, 30);
+    };
+    auto expect = [&](const std::string& option, const std::string& heading) {
+        const std::string is = under(option);
+        CHECK(is.starts_with(heading));
+        if (!is.starts_with(heading))
+            std::cerr << option << " is under " << is << "\n";
+    };
+    expect("WITH_MEMBER", "DOES NOT COMPILE, errors");
+    expect("WITH_NAME", "DOES NOT COMPILE, uses");
+    expect("WITH_CALL", "DOES NOT COMPILE, uses");
+    expect("WITH_TYPE", "DOES NOT COMPILE, uses");
+    expect("WITH_HEADER", "asks for something else");
+    expect("WITH_ERROR", "asks for something else");
+    expect("WITH_SECOND", "needs a second option");
+    expect("WITH_FINE", "compiles");
+    expect("SPEED", "DOES NOT COMPILE, errors");
+    expect("WITH_SPACE", "DOES NOT COMPILE");
+    expect("WITH_METHOD", "DOES NOT COMPILE, errors");
+    expect("WITH_CLASS", "DOES NOT COMPILE");
+    if (style_of(compiler) == Style::Cl)
+        expect("WITH_GCC", "written for another");
+    CHECK(o.has("in a copy of config.h:2"));
+    CHECK(o.has("a.c:5: "));
+    std::string text;
+    CHECK(read_file(slashes(b.dir / "config.h"), text) && text.find("#define SPEED 1\n") != text.npos);
+
+    // the plan uses the warnings of the build
+    database(b, {"a.c", "b.cpp"}, "/W4 /WX", compiler);
+    CHECK(b.run({"record", "--job", "one", "-p", "build"}).code == 0);
+    o = b.run({"plan", "one.rsu.json", "-p", "build", "--json", "plan.json"});
+    std::cerr << o.text;
+    CHECK(o.code == 1 && o.has("extra-1") && o.has("WITH_FINE") && o.has("WITH_MEMBER  does not compile"));
+}
+
+// A cl.exe in the build folder must not run, and no DLL from there be loaded.
+static void test_planted()
+{
+    Sandbox b, path;
+    b.write("a.c", "#ifdef X\nint x;\n#endif\nint a;\n");
+    fs::create_directories(b.dir / "build");
+    for (const char* name : {"build/cl.exe", "build/cl", "cl.exe", "build/c1.dll"})
+        fs::copy_file(self(), b.dir / name);
+    database(b, {"a.c"}, "", "cl");
+    CHECK(b.run({"record", "--job", "one", "-p", "build"}).code == 0);
+    CHECK(!fs::exists(b.dir / "build/planted-ran") && !fs::exists(b.dir / "planted-ran"));
+    CHECK(entered(b, "one.rsu.json", "a.c").empty());
+
+    const char* old = std::getenv("PATH");
+    const std::string before = old ? old : "";
+    set_environment_variable("PATH", ".;" + before); // the folder of the command
+    CHECK(b.run({"record", "--job", "one", "-p", "build"}).code == 0);
+    CHECK(!fs::exists(b.dir / "build/planted-ran") && !fs::exists(b.dir / "planted-ran"));
+
+    fs::copy_file(self(), path.dir / "loader.exe");
+    wchar_t system[MAX_PATH] = {};
+    GetSystemDirectoryW(system, MAX_PATH);
+    fs::copy_file(fs::path(system) / "version.dll", b.dir / "build/rsu-planted.dll");
+    set_environment_variable("PATH", slashes(path.dir) + ";" + before);
+    database(b, {"a.c"}, "", "loader.exe");
+    b.run({"record", "--job", "two", "-p", "build"});
+    set_environment_variable("PATH", before);
+    std::string text;
+    CHECK(read_file(slashes(b.dir / "build/loaded"), text) && text == "no");
+    // a relative program is one of the project's own, as in a build
+    CHECK(run_process({"../nothing/cl.exe"}, slashes(b.dir / "build"), [](std::string_view) {}).status == 127);
+}
+
+static std::map<std::string, std::string> all_files(const fs::path& dir)
+{
+    std::map<std::string, std::string> out;
+    for (auto& e : fs::recursive_directory_iterator(dir)) {
+        std::string text;
+        if (e.is_regular_file())
+            read_file(slashes(e.path()), text);
+        const auto t = fs::last_write_time(e.path()).time_since_epoch().count();
+        out[slashes(e.path())] = e.is_directory() ? "folder" : source_hash(text) + " " + std::to_string(t);
+    }
+    return out;
+}
+
+static void test_leaves_nothing(const std::string& compiler)
+{
+    Sandbox b, temp;
+    b.write("a.c", "#include \"config.h\"\n#ifdef X\nint x = missing;\n#endif\n#if LEVEL == 2\nint y;\n#endif\nint a;\n");
+    b.write("config.h", "#define LEVEL 1\n");
+    b.write(".git/config", "x");
+    b.write("build/readonly.h", "#ifdef Z\nint z;\n#endif\n");
+    SetFileAttributesW((b.dir / "build/readonly.h").c_str(), FILE_ATTRIBUTE_READONLY);
+    SetFileAttributesW((b.dir / "config.h").c_str(), FILE_ATTRIBUTE_READONLY);
+    database(b, {"a.c"}, "/MP /showIncludes /FAs /Faa.asm /FR /Fpx.pch /doc /analyze /sourceDependencies a.json /experimental:log x", compiler);
+    const char* t = std::getenv("TEMP");
+    const std::string old = t ? t : "";
+    set_environment_variable("TEMP", temp.dir.string());
+    set_environment_variable("TMP", temp.dir.string());
+    CHECK(b.run({"record", "--job", "one", "-p", "build"}).code == 0);
+    const auto before = all_files(b.dir);
+    CHECK(b.run({"record", "--job", "two", "-p", "build", "-o", slashes(temp.dir / "two.rsu.json")}).code == 0);
+    CHECK(b.run({"try", "one.rsu.json", "-p", "build"}).code == 1);
+    CHECK(b.run({"plan", "one.rsu.json", "-p", "build"}).code == 1);
+    set_environment_variable("TEMP", old);
+    set_environment_variable("TMP", old);
+    CHECK(all_files(b.dir) == before);
+    fs::remove(temp.dir / "two.rsu.json");
+    CHECK(fs::is_empty(temp.dir));
+    for (auto& e : fs::recursive_directory_iterator(temp.dir))
+        std::cerr << "left: " << slashes(e.path()) << "\n";
+    for (const char* f : {"build/readonly.h", "config.h"})
+        SetFileAttributesW((b.dir / f).c_str(), FILE_ATTRIBUTE_NORMAL);
+}
+
+// Without the right to make links the files are copied.
+static void test_copies()
+{
+    Sandbox b;
+    b.write("src/a.c", "#include \"a.h\"\nint a;\n");
+    b.write("src/a.h", "#define OPT 1\n#if OPT == 2\nint two;\n#endif\n");
+    SetFileAttributesW((b.dir / "src/a.h").c_str(), FILE_ATTRIBUTE_READONLY);
+    links_allowed = false;
+    std::string dir, text;
+    {
+        Mirror m(slashes(b.dir), "");
+        Command c;
+        c.dir = slashes(b.dir);
+        c.args = {"cl", "/I" + (b.dir / "src").string()};
+        c = m.inside(c);
+        dir = c.dir;
+        CHECK(dir != slashes(b.dir) && c.args[1].starts_with("/I" + dir));
+        CHECK(fs::is_regular_file(dir + "/src/a.c") && !fs::is_symlink(dir + "/src/a.c"));
+        CHECK(m.redefine(slashes(b.dir / "src/a.h"), 1, "OPT", 2));
+        CHECK(read_file(dir + "/src/a.h", text) && text.starts_with("#define OPT 2\n"));
+        m.reset();
+        CHECK(read_file(dir + "/src/a.h", text) && text.starts_with("#define OPT 1\n"));
+    }
+    CHECK(!fs::exists(dir));
+    links_allowed = true;
+    {
+        Mirror m(slashes(b.dir), "", true);
+        CHECK(read_file(m.inside(Command{slashes(b.dir), "", {"cl"}, {}, "", Style::Cl, "", false, {}}).dir + "/src/a.h", text) && text.find("#pragma rsunbuilt_") != text.npos);
+    }
+    CHECK(read_file(slashes(b.dir / "src/a.h"), text) && text.starts_with("#define OPT 1\n#if"));
+    SetFileAttributesW((b.dir / "src/a.h").c_str(), FILE_ATTRIBUTE_NORMAL);
+}
+
+// Ctrl-C and the end by force, while a compiler runs.
+static void test_interrupted()
+{
+    Sandbox b, temp, path;
+    b.write("a.c", "#ifdef X\nint x;\n#endif\nint a;\n");
+    fs::copy_file(self(), path.dir / "clang-slow.exe");
+    fs::create_directories(b.dir / "build");
+    // the copy is there for the first command, and the second one waits
+    b.write("build/compile_commands.json", "[" + command(b, "build", "../a.c", "cl /c ../a.c") + "," + command(b, "build", "../a.c", slashes(path.dir / "clang-slow.exe") + " -c ../a.c") + "]");
+    auto start = [&](PROCESS_INFORMATION& child) {
+        fs::remove(b.dir / "build/started");
+        STARTUPINFOW how{};
+        how.cb = sizeof how;
+        std::wstring line = L"\"" + fs::path(TOOL).wstring() + L"\" record --job one -p build -j 2";
+        CHECK(CreateProcessW(nullptr, line.data(), nullptr, nullptr, FALSE, CREATE_NEW_PROCESS_GROUP, nullptr, b.dir.c_str(), &how, &child));
+        for (int k = 0; k < 300 && !fs::exists(b.dir / "build/started"); ++k)
+            Sleep(100);
+        CHECK(fs::exists(b.dir / "build/started"));
+    };
+    auto compilers = [&] { // the file of a program that runs cannot be removed
+        const fs::path moved = path.dir / "moved.exe";
+        std::error_code ec;
+        fs::copy_file(path.dir / "clang-slow.exe", moved, fs::copy_options::overwrite_existing, ec);
+        for (int k = 0; k < 20; ++k) {
+            if (fs::remove(path.dir / "clang-slow.exe", ec)) {
+                fs::rename(moved, path.dir / "clang-slow.exe");
+                return false;
+            }
+            Sleep(100);
+        }
+        return true;
+    };
+    auto folders = [&] { return std::distance(fs::directory_iterator(temp.dir), fs::directory_iterator()); };
+    const char* t = std::getenv("TEMP");
+    const std::string old = t ? t : "";
+    set_environment_variable("TEMP", temp.dir.string());
+    set_environment_variable("TMP", temp.dir.string());
+    PROCESS_INFORMATION child{};
+    start(child);
+    CHECK(folders() == 1);
+    CHECK(GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, child.dwProcessId));
+    CHECK(WaitForSingleObject(child.hProcess, 20000) == WAIT_OBJECT_0);
+    CHECK(folders() == 0);
+    CHECK(!compilers());
+    CHECK(!fs::exists(b.dir / "one.rsu.json"));
+
+    start(child);
+    TerminateProcess(child.hProcess, 9); // the job ends the compiler, the copy stays
+    WaitForSingleObject(child.hProcess, 20000);
+    CHECK(!compilers());
+    CHECK(folders() == 1);
+    fs::create_directories(temp.dir / "rsunbuilt-abcdef"); // not ours, there is no lock file
+    database(b, {"a.c"}, "", "cl");
+    CHECK(b.run({"record", "--job", "one", "-p", "build"}).code == 0);
+    CHECK(folders() == 1 && fs::exists(temp.dir / "rsunbuilt-abcdef"));
+    set_environment_variable("TEMP", old);
+    set_environment_variable("TMP", old);
+}
+
+static void test_texts()
+{
+    CHECK(split_windows(R"(C:\x\cl.exe  /DA=\"x\" "/IC:\a b\\" /DB="1 2" "")") == (std::vector<std::string>{"C:\\x\\cl.exe", "/DA=\"x\"", "/IC:\\a b\\", "/DB=1 2", ""}));
+    CHECK(gnu_place(R"(C:\x (1)\a.c(12): fatal error C1083: Cannot)") == R"(C:\x (1)\a.c:12:1: fatal error: C1083: Cannot)");
+    CHECK(gnu_place("a.c(3,7): note: see declaration of 'p'") == "a.c:3:7: note: see declaration of 'p'");
+    CHECK(gnu_place("a.c") == "a.c");
+    CHECK(absolute_path("C:/x") && absolute_path("//server/x") && !absolute_path("C:x") && !absolute_path("x") && !absolute_path("/x"));
+    CHECK(matches("path/*.h", "path/a/b.h") && matches("a[0-9]?", "a1x") && !matches("a[!0-9]", "a1") && matches("*", "") && !matches("a*b", "ac"));
+}
+
+int main(int argc, char** argv)
+{
+    const std::string name = self().filename().string();
+    if (name != "rsu_windows_tests.exe")
+        return play(name);
+    (void)argc, (void)argv;
+    test_texts();
+    test_copies();
+    for (const std::string compiler : {"cl", "clang-cl"}) {
+        test_marks(compiler);
+        test_marks(compiler, " with space");
+        test_try(compiler);
+        test_leaves_nothing(compiler);
+    }
+    test_marks("cl", " \xc3\xbc\xc4\x9f");
+    test_planted();
+    test_interrupted();
+    if (failed)
+        std::cerr << failed << " checks failed\n";
+    return failed != 0;
+}
