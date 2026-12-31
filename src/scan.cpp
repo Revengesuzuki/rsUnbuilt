@@ -6,6 +6,7 @@
 #include <cctype>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 
@@ -16,11 +17,28 @@ bool is_word(char c)
 
 bool read_file(const std::string& path, std::string& out)
 {
+    std::error_code ec;
+    out.clear();
+    if (path == "/dev/null") // --baseline /dev/null
+        return true;
+    if (const auto t = std::filesystem::status(path, ec).type(); t == std::filesystem::file_type::character || t == std::filesystem::file_type::block)
+        return false; // /dev/zero never ends
     std::ifstream f(path, std::ios::binary);
     if (!f)
         return false;
     out.assign(std::istreambuf_iterator<char>(f), {});
     return !f.bad();
+}
+
+bool may_replace(const std::string& path, std::string_view start)
+{
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(path, ec)) // new, or /dev/stdout
+        return true;
+    std::ifstream f(path, std::ios::binary);
+    std::string there(start.size(), '\0');
+    f.read(there.data(), std::streamsize(there.size()));
+    return f.gcount() == 0 ? f.eof() : there == start;
 }
 
 std::string source_hash(std::string_view text)

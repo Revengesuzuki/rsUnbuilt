@@ -25,8 +25,8 @@ public:
 
     Command inside(const Command& c) const;
 
-    // Removes every copy when the program is interrupted. Call it before the
-    // first thread starts.
+    // Stops the compilers and removes every copy when the program is interrupted.
+    // Call it before the first thread starts.
     static void clean_up_on_signals();
 
 private:

@@ -3,6 +3,7 @@
 #include "record.hpp"
 #include "compdb.hpp"
 #include "json.hpp"
+#include "mirror.hpp"
 #include "preprocess.hpp"
 #include "scan.hpp"
 
@@ -18,10 +19,16 @@ namespace fs = std::filesystem;
 
 int run_record(const RecordOptions& o)
 {
+    Mirror::clean_up_on_signals();
     std::error_code ec;
     const std::string root = fs::canonical(o.root, ec).string();
     if (ec) {
         std::cerr << "rsunbuilt: no such folder: " << o.root << "\n";
+        return 2;
+    }
+    const std::string out = o.output.empty() ? o.job + ".rsu.json" : o.output;
+    if (!may_replace(out, "{\n\"format\":")) {
+        std::cerr << "rsunbuilt: " << out << " is there and no record, it was left as it is\n";
         return 2;
     }
     fs::path db = o.build;
@@ -70,6 +77,9 @@ int run_record(const RecordOptions& o)
     if (r.commands == 0)
         r.failures.emplace_back(db.string(), "no C or C++ command in this file");
 
+    else if (seen.empty() && r.failures.empty())
+        r.failures.emplace_back(root, "the commands read no file in this folder, --root has to be the one with the sources");
+
     for (auto& [f, l] : seen) {
         std::string text;
         if (!read_file(root + "/" + f, text)) {
@@ -91,7 +101,6 @@ int run_record(const RecordOptions& o)
     std::sort(r.failures.begin(), r.failures.end());
     std::sort(r.skipped.begin(), r.skipped.end());
 
-    const std::string out = o.output.empty() ? r.job + ".rsu.json" : o.output;
     try {
         write_record(r, out);
     } catch (const std::exception& e) {

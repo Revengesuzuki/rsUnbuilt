@@ -65,6 +65,8 @@ public:
     bool configured(const std::string& m) const { return configured_.count(m) != 0 || autoconf_.count(m) != 0; }
 
 private:
+    Verdict judge_alone(const Scan& s, size_t branch, const std::map<std::string, int>& origins,
+                        const std::set<std::string>& on, const std::set<std::string>& off) const; // whatever is around it
     Verdict another_way(const Branch& b, const std::vector<const Branch*>& tests, Verdict otherwise, const std::map<std::string, int>& origins,
                         const std::set<std::string>& on, const std::set<std::string>& off) const;
     bool wraps_option(const std::string& cond, const std::string& name) const;

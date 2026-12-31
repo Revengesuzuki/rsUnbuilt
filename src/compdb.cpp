@@ -64,7 +64,10 @@ bool expand_responses(std::vector<std::string>& args, const std::string& dir, in
         std::error_code ec;
         if (out.size() > most_args)
             return false;
-        if (a.size() > 1 && a[0] == '@' && fs::is_regular_file(fs::path(dir) / a.substr(1), ec) && read_file((fs::path(dir) / a.substr(1)).string(), text)) {
+        const auto kind = a.size() > 1 && a[0] == '@' ? fs::status(fs::path(dir) / a.substr(1), ec).type() : fs::file_type::none;
+        if (kind == fs::file_type::fifo || kind == fs::file_type::character) // the compiler could wait for ever
+            return false;
+        if (kind == fs::file_type::regular && read_file((fs::path(dir) / a.substr(1)).string(), text)) {
             found = true;
             for (auto& x : split_command(text))
                 out.push_back(x);
@@ -87,6 +90,22 @@ bool fortran(std::string ext)
     return all.count(ext) != 0;
 }
 
+// ccache g++ -c x.cpp: a cache for what is asked here is of no use. It would
+// write into the home folder, and sccache stays behind as a server.
+void drop_launcher(std::vector<std::string>& args)
+{
+    static const std::set<std::string> all = {"ccache", "sccache", "distcc"};
+    auto assigns = [](const std::string& a) { return !starts(a, "-") && a.find('=') != a.npos && a.find('/') > a.find('='); };
+    size_t i = 0; // env X=1 ccache g++, cmake -E env X=1 ccache g++
+    while (i < args.size() && (args[i] == "-E" || args[i] == "env" || args[i].ends_with("/env") || assigns(args[i]) || (i == 0 && fs::path(args[0]).filename().string().starts_with("cmake"))))
+        ++i;
+    while (i + 1 < args.size() && all.count(fs::path(args[i]).filename().string()) && !starts(args[i + 1], "-")) {
+        args.erase(args.begin() + long(i));
+        while (i + 1 < args.size() && assigns(args[i])) // ccache max_size=5G g++
+            args.erase(args.begin() + long(i));
+    }
+}
+
 // Options that write a file, whatever the compiler is asked to do.
 bool writes(const std::string& a)
 {
@@ -102,7 +121,7 @@ bool writes(const std::string& a)
 bool writes_next(const std::string& a)
 {
     static const std::set<std::string> all = {"-o", "--output", "-MF", "-MT", "-MQ", "-MJ", "-dependency-file", "-dependency-dot", "-header-include-file", "-stack-usage-file",
-                                              "-serialize-diagnostics", "--serialize-diagnostics", "-main-file-name", "-aux-info", "-diagnostic-log-file"};
+                                              "-serialize-diagnostics", "--serialize-diagnostics", "-main-file-name", "-aux-info", "-gen-cdb-fragment-path", "-diagnostic-log-file"};
     return all.count(a) != 0;
 }
 
@@ -143,6 +162,18 @@ std::vector<std::string> plain_args(const std::vector<std::string>& in, const st
         }
         if (a == "-Xclang" && i + 1 < in.size() && (writes_next(in[i + 1]) || writes(in[i + 1]))) {
             i += writes_next(in[i + 1]) ? 3 : 1; // -Xclang -dependency-dot -Xclang x.dot
+            continue;
+        }
+        if (a == "-Xassembler") {
+            ++i;
+            continue;
+        }
+        if (a == "-Xpreprocessor" && i + 1 < in.size()) { // -Xpreprocessor -MD -Xpreprocessor x.d
+            const std::string& p = in[++i];
+            if (p == "-MD" || p == "-MMD" || writes_next(p))
+                i += i + 1 < in.size() && in[i + 1] == a ? 2 : 0;
+            else if (!starts(p, "-M") && !starts(p, "-o") && !writes(p))
+                out.push_back(a), out.push_back(p);
             continue;
         }
         if (starts(a, "-Wp,")) {
@@ -266,6 +297,7 @@ std::vector<Command> load_commands(const std::string& path)
         else
             args = split_command(e["command"].str);
 
+        drop_launcher(args);
         std::string ext = fs::path(c.file).extension().string();
         c.skip = ext == ".s" || ext == ".asm" || ext == ".nasm" || ext == ".yasm" || ext == ".rc" || ext == ".swift" || ext == ".rs" || fortran(ext);
         if (args.empty() || c.file.empty()) {
@@ -273,10 +305,12 @@ std::vector<Command> load_commands(const std::string& path)
         } else {
             std::string tool = fs::path(args[0]).filename().string();
             std::transform(tool.begin(), tool.end(), tool.begin(), [](unsigned char x) { return char(std::tolower(x)); });
-            if (tool == "cl" || tool == "cl.exe" || starts(tool, "clang-cl"))
+            if (std::any_of(args.begin(), args.end(), [](auto& a) { return a.find('\0') != a.npos; }))
+                c.problem = "the command has a zero byte in it";
+            else if (tool == "cl" || tool == "cl.exe" || starts(tool, "clang-cl"))
                 c.problem = "cl.exe style compilers are not supported";
             else if (!expand_responses(args, c.dir))
-                c.problem = "response files are nested too deeply";
+                c.problem = "a response file is nested too deeply or no file";
             else
                 c.args = plain_args(args, c.dir);
             if (c.problem.empty() && c.args.empty())

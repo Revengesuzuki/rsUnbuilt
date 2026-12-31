@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Revengesuzuki
 #include "record.hpp"
 #include "report.hpp"
+#include "screen.hpp"
 #include "try.hpp"
 
 #include <cstdlib>
@@ -120,11 +121,33 @@ int run(int argc, char** argv)
     throw UsageError{"unknown command " + a[0]};
 }
 
+// Programs are looked for in PATH from the folder of each command. A "." in it
+// would lead into the project.
+void set_environment()
+{
+    setenv("LC_ALL", "C", 1); // compiler messages in one language
+    setenv("CCACHE_DISABLE", "1", 1); // g++ can be a link to ccache, which writes into the home folder
+    for (const char* n : {"DEPENDENCIES_OUTPUT", "SUNPRO_DEPENDENCIES"}) // GCC writes there, whatever it is asked to do
+        unsetenv(n);
+    if (const char* path = std::getenv("PATH")) {
+        std::istringstream in(path);
+        std::string all;
+        for (std::string p; std::getline(in, p, ':');)
+            if (!p.empty() && p[0] == '/')
+                all += (all.empty() ? "" : ":") + p;
+        if (all.empty())
+            unsetenv("PATH"); // an empty one means the current folder
+        else
+            setenv("PATH", all.c_str(), 1);
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv)
 {
-    setenv("LC_ALL", "C", 1); // compiler messages in one language
+    set_environment();
+    const Screen screen;
     try {
         return run(argc, argv);
     } catch (const UsageError& e) {

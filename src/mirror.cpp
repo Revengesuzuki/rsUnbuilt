@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Revengesuzuki
 #include "mirror.hpp"
+#include "process.hpp"
 #include "scan.hpp"
 
 #include <algorithm>
@@ -35,12 +36,16 @@ void Mirror::clean_up_on_signals()
 {
     static sigset_t set;
     sigemptyset(&set);
-    for (int s : {SIGINT, SIGTERM, SIGHUP})
-        sigaddset(&set, s);
+    for (int s : {SIGINT, SIGTERM, SIGHUP, SIGQUIT}) {
+        struct sigaction now {};
+        if (sigaction(s, nullptr, &now) != 0 || now.sa_handler != SIG_IGN) // nohup
+            sigaddset(&set, s);
+    }
     pthread_sigmask(SIG_BLOCK, &set, nullptr);
     std::thread([] {
         int s = 0;
         sigwait(&set, &s);
+        stop_processes();
         std::lock_guard l(lock);
         std::error_code ec;
         for (int again = 0; again < 3; ++again) // another thread may still be adding links

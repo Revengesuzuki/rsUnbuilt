@@ -37,5 +37,7 @@ std::vector<std::string> identifiers(std::string_view s);
 void mark_entered(Scan& scan, const std::vector<bool>& seen);
 
 std::string source_hash(std::string_view text);
+// Is there no file yet, or one that starts like those that this program writes?
+bool may_replace(const std::string& path, std::string_view start);
 bool read_file(const std::string& path, std::string& out);
 bool is_word(char c);

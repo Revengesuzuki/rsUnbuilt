@@ -3,6 +3,7 @@
 #include "report.hpp"
 #include "json.hpp"
 #include "scan.hpp"
+#include "screen.hpp"
 
 #include <filesystem>
 #include <fstream>
@@ -31,15 +32,17 @@ std::set<std::string> read_baseline(const std::string& file)
     return out;
 }
 
-// :: commands of GitHub Actions
-std::string annotation(const std::string& s)
+// Text in a :: command of GitHub Actions. property: in front of the second ::
+std::string annotation(const std::string& s, bool property = false)
 {
     std::string out;
     for (char c : s) {
         if (c == '%') out += "%25";
         else if (c == '\n') out += "%0A";
         else if (c == '\r') out += "%0D";
-        else out += c;
+        else if (property && c == ':') out += "%3A";
+        else if (property && c == ',') out += "%2C";
+        else out += static_cast<unsigned char>(c) < 0x20 ? '?' : c;
     }
     return out;
 }
@@ -85,8 +88,8 @@ int run_report(const ReportOptions& o)
         const std::string where = r.project.declared(first);
         std::cout << (where.empty() ? "  " + first + " is not declared anywhere, it is only tested\n" : "  declared at " + where + "\n");
         if (o.github)
-            std::cout << "::warning file=" << g.places[0].file << ",line=" << g.places[0].line << ",title=Never built: " << annotation(name)
-                      << "::" << annotation("No recorded CI job compiled this branch: " + g.places[0].text) << "\n";
+            Screen::command("::warning file=" + annotation(g.places[0].file, true) + ",line=" + std::to_string(g.places[0].line) + ",title=" + annotation("Never built: " + name, true)
+                            + "::" + annotation("No recorded CI job compiled this branch: " + g.places[0].text));
     }
     if (!fresh.empty())
         std::cout << "\n";
@@ -126,6 +129,10 @@ int run_report(const ReportOptions& o)
         std::cout << "files in the records but not in this checkout, left out: " << r.generated << "\n";
 
     if (!o.json.empty()) {
+        if (!may_replace(o.json, "{\n\"format\":")) {
+            std::cerr << "rsunbuilt: " << o.json << " is there and not from rsunbuilt, it was left as it is\n";
+            return 2;
+        }
         std::ofstream f(o.json, std::ios::binary);
         f << "{\n\"format\": 1,\n\"complete\": " << (r.gaps.empty() ? "true" : "false") << ",\n\"problems\": [";
         const char* sep = "";
@@ -159,10 +166,14 @@ int run_report(const ReportOptions& o)
         for (auto& g : r.gaps)
             std::cout << "  " << g << "\n";
         if (o.github)
-            std::cout << "::error title=rsUnbuilt::" << annotation("Records are incomplete: " + r.gaps[0]) << "\n";
+            Screen::command("::error title=rsUnbuilt::" + annotation("Records are incomplete: " + r.gaps[0]));
         return 2;
     }
     if (!o.write_baseline.empty()) {
+        if (!may_replace(o.write_baseline, "# Options that no CI job built")) {
+            std::cerr << "rsunbuilt: " << o.write_baseline << " is there and not from rsunbuilt, delete it first\n";
+            return 2;
+        }
         std::ofstream f(o.write_baseline, std::ios::binary);
         f << "# Options that no CI job built when this file was written.\n"
              "# rsunbuilt report stays quiet about them and fails on new ones.\n"

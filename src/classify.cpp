@@ -802,14 +802,27 @@ Project::Verdict Project::another_way(const Branch& b, const std::vector<const B
 Project::Verdict Project::judge(const Scan& s, size_t index, const std::map<std::string, int>& origins,
                                 const std::set<std::string>& on, const std::set<std::string>& off) const
 {
-    const Branch& b = s.branches[index];
     // The enclosing #if was not entered either, or it would have been seen
     // through another inner branch. If its option is off, that is the reason.
-    if (b.parent >= 0 && !b.entered && s.branches[size_t(b.parent)].own.empty() && !s.branches[size_t(b.parent)].entered) {
-        Verdict p = judge(s, size_t(b.parent), origins, on, off);
-        if (p.kind != Kind::BuiltElsewhere && p.kind != Kind::Derived)
-            return p;
+    std::vector<size_t> around = {index};
+    for (;;) {
+        const Branch& b = s.branches[around.back()];
+        if (b.parent < 0 || b.entered || !s.branches[size_t(b.parent)].own.empty() || s.branches[size_t(b.parent)].entered)
+            break;
+        around.push_back(size_t(b.parent));
     }
+    Verdict v{};
+    do { // from the outside in
+        v = judge_alone(s, around.back(), origins, on, off);
+        around.pop_back();
+    } while (!around.empty() && (v.kind == Kind::BuiltElsewhere || v.kind == Kind::Derived));
+    return v;
+}
+
+Project::Verdict Project::judge_alone(const Scan& s, size_t index, const std::map<std::string, int>& origins,
+                                      const std::set<std::string>& on, const std::set<std::string>& off) const
+{
+    const Branch& b = s.branches[index];
     if (header_guard(s, b))
         return {Kind::Derived, {}, false};
     if (supplies(s, b))

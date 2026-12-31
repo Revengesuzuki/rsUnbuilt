@@ -2381,6 +2381,7 @@ int run_try(const TryOptions& o)
             results[k] = Trier(facts, names, r.findings[k].second).run();
     });
 
+    facts.mirrors.clear(); // whoever reads the output may stop early, and that ends this program
     size_t bad = 0;
     for (size_t i = 0; i < n; ++i)
         if (!facts.problems[i].empty()) {

@@ -3,16 +3,34 @@
 #include "process.hpp"
 
 #include <cerrno>
+#include <chrono>
 #include <csignal>
 #include <cstring>
 #include <fcntl.h>
 #include <mutex>
 #include <poll.h>
+#include <set>
 #include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 extern char** environ;
+
+int patience = 900;
+
+namespace {
+
+std::mutex starting; // also: a pipe must not leak into a child that another thread starts
+std::set<pid_t> running; // each is a group of its own, gcc is several programs
+
+} // namespace
+
+void stop_processes()
+{
+    starting.lock(); // for good
+    for (pid_t p : running)
+        kill(-p, SIGKILL);
+}
 
 ProcessResult run_process(const std::vector<std::string>& args, const std::string& dir,
                           const std::function<void(std::string_view)>& out,
@@ -30,9 +48,7 @@ ProcessResult run_process(const std::vector<std::string>& args, const std::strin
     // a relative path counts from dir
     const std::string program = args[0].find('/') != args[0].npos && args[0][0] != '/' ? dir + "/" + args[0] : args[0];
     {
-        // a pipe must not leak into a child that another thread starts
-        static std::mutex m;
-        std::lock_guard lock(m);
+        std::lock_guard lock(starting);
         if (pipe(po) != 0) {
             r.errors = std::strerror(errno);
             return r;
@@ -56,10 +72,12 @@ ProcessResult run_process(const std::vector<std::string>& args, const std::strin
         sigset_t none; // this process may wait for signals in a thread of its own
         sigemptyset(&none);
         posix_spawnattr_setsigmask(&how, &none);
-        posix_spawnattr_setpgroup(&how, 0); // gcc is several programs
-        posix_spawnattr_setflags(&how, short(POSIX_SPAWN_SETSIGMASK | (enough ? POSIX_SPAWN_SETPGROUP : 0)));
+        posix_spawnattr_setpgroup(&how, 0);
+        posix_spawnattr_setflags(&how, short(POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETPGROUP));
         // a fork would copy the page tables of all that was read
         failed = posix_spawnp(&pid, program.c_str(), &files, &how, argv.data(), environ);
+        if (!failed)
+            running.insert(pid);
         posix_spawnattr_destroy(&how);
         posix_spawn_file_actions_destroy(&files);
     }
@@ -76,12 +94,26 @@ ProcessResult run_process(const std::vector<std::string>& args, const std::strin
     pollfd p[2] = {{po[0], POLLIN, 0}, {pe[0], POLLIN, 0}};
     std::vector<char> buf(1 << 16);
     int left = 2;
+    using Clock = std::chrono::steady_clock;
+    auto last = Clock::now();
+    auto silent = [&] { return Clock::now() - last > std::chrono::seconds(patience); };
+    auto give_up = [&] {
+        kill(-pid, SIGKILL);
+        last = Clock::now();
+        r.errors += "\nerror: no answer for " + std::to_string(patience) + " seconds, stopped";
+    };
     while (left > 0) {
-        if (poll(p, 2, -1) < 0) {
-            if (errno == EINTR)
-                continue;
+        const int ready = poll(p, 2, 1000);
+        if (ready < 0 && errno != EINTR)
             break;
+        if (ready <= 0) {
+            if (silent()) {
+                give_up();
+                break;
+            }
+            continue;
         }
+        last = Clock::now();
         for (int k = 0; k < 2; ++k) {
             if (p[k].fd < 0 || p[k].revents == 0)
                 continue;
@@ -104,8 +136,22 @@ ProcessResult run_process(const std::vector<std::string>& args, const std::strin
     }
     close(po[0]);
     close(pe[0]);
+    // it can go on without a word to say
+    siginfo_t info{};
+    while (waitid(P_PID, id_t(pid), &info, WEXITED | WNOWAIT | WNOHANG) == 0 && info.si_pid == 0) {
+        if (silent()) {
+            give_up();
+            break;
+        }
+        usleep(500);
+    }
     int st = 0;
-    while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+    {
+        std::lock_guard lock(starting);
+        kill(-pid, SIGKILL); // what it left behind; the number is taken until the next line
+        while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+        running.erase(pid);
+    }
     r.status = WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
     return r;
 }
