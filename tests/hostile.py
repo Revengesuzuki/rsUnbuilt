@@ -94,6 +94,8 @@ def run(name, args, want=None, secs=60, extra=(), pre=lim):
             "|",
             out[-300:].replace("\n", " ~ "),
         )
+    if args[:1] == ["try"]:
+        run(name + ", plan", ["plan"] + args[1:], None, secs * 2, pre=pre)
     return rc
 
 

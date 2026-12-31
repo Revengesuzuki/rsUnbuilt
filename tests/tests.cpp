@@ -1241,6 +1241,57 @@ static void test_hostile()
 #endif
 }
 
+// The jobs that are missing.
+static void test_plan()
+{
+    Sandbox b;
+    b.write("conf.h", "#undef IN_HEADER\nstruct s { int a;\n#ifdef WITHOUT_B\n#else\nint b;\n#endif\n};\n");
+    b.write("a.c", "#include \"conf.h\"\n#ifdef ONE\nint one;\n#endif\n#ifdef TWO\nint two;\n#endif\n#if defined(ONE) && defined(THREE)\n#error not both\n#endif\n#ifdef THREE\nint three;\n#endif\n"
+                   "#ifndef LEVEL\n#define LEVEL 1\n#endif\n#if LEVEL == 3\nint l3;\n#endif\n#if LEVEL == 4\nint l4;\n#endif\n#ifdef BROKEN\nint broken = nothing;\n#endif\n#ifdef IN_HEADER\nint in_header;\n#endif\n"
+                   "#ifdef CARELESS\nstatic int careless(void) { int unused; return 0; }\nint (*p)(void) = careless;\n#endif\n#ifdef WITHOUT_B\nint c;\n#endif\nint y;\n");
+    b.write("b.c", "#include \"conf.h\"\nint f(struct s* x) { return x->b; }\n");
+    b.database("build", {"a.c", "b.c"}, "-x c"); // Clang warns about C in a C++ compiler otherwise
+    CHECK(b.run({"record", "--job", "one", "-p", "build"}).code == 0);
+    auto o = b.run({"plan", "one.rsu.json", "-p", "build", "--json", "plan.json"});
+    CHECK(o.code == 1);
+    CHECK(o.has("DOES") == false && o.has("BROKEN  does not compile"));
+    CHECK(o.has("CARELESS  breaks the build: a.c:30: unused variable 'unused'")); // -Wall -Werror
+    CHECK(o.has("WITHOUT_B  breaks the build: b.c:2: "));                       // the other file
+    CHECK(o.has("change conf.h:1  #define IN_HEADER 1"));
+    CHECK(o.has("3 more jobs would build 6 of 9 branches that no job builds"));
+    std::string text;
+    CHECK(read_file((b.dir / "plan.json").string(), text));
+    const Json j = Json::parse(text);
+    CHECK(j["jobs"].items.size() == 3 && j["left"].items.size() == 3);
+    std::string all;
+    std::vector<std::string> records = {"report", "one.rsu.json"};
+    for (auto& x : j["jobs"].items) {
+        const std::string flags = x["flags"].str, name = x["name"].str;
+        all += flags + "\n";
+        CHECK((flags.find("-DONE") != flags.npos) + (flags.find("-DTHREE") != flags.npos) < 2);
+        if (!x["changes"].items.empty())
+            continue;
+        b.database("more", {"a.c", "b.c"}, "-x c " + flags); // the job, as somebody would add it
+        CHECK(run_process({"sh", "-c", std::string(CXX) + " -x c -Wall -Werror -fsyntax-only " + flags + " a.c b.c"}, b.dir.string(), [](std::string_view) {}).status == 0);
+        CHECK(b.run({"record", "--job", name, "-p", "more"}).code == 0);
+        records.push_back(name + ".rsu.json");
+    }
+    CHECK(records.size() == 4);
+    for (const char* w : {"-DONE", "-DTWO", "-DTHREE", "-DLEVEL=3", "-DLEVEL=4", "-DIN_HEADER"})
+        CHECK(all.find(w) != all.npos);
+    CHECK(b.run(records).has("4 options never built")); // the three that are left and the one in the header
+    CHECK(b.run({"plan", "one.rsu.json", "-p", "build", "--option", "TWO"}).has("1 more job would build 1 of"));
+    CHECK(b.run({"plan", "one.rsu.json", "-p", "build", "--json", "a.c"}).code == 2);
+    CHECK(b.run({"plan", "one.rsu.json", "-p", "build", "--expect", "2"}).code == 2);
+
+    Sandbox c;
+    c.write("a.c", "int y;\n");
+    c.database("build", {"a.c"}, "");
+    CHECK(c.run({"record", "--job", "one", "-p", "build"}).code == 0);
+    o = c.run({"plan", "one.rsu.json", "-p", "build"});
+    CHECK(o.code == 0 && o.has("no job is missing"));
+}
+
 // What compilers and their helpers leave behind when nobody stops them.
 static void test_leaves_nothing()
 {
@@ -1480,6 +1531,7 @@ int main()
     test_next_to_the_option();
     test_hostile();
     test_links();
+    test_plan();
     test_leaves_nothing();
     test_interrupted();
     test_keeps_files();
