@@ -29,12 +29,38 @@ std::map<std::string, HANDLE> alive; // folders to remove, and the open lock fil
 constexpr const char* lock_name = "/.rsunbuilt-lock";
 constexpr std::string_view lock_text = "rsunbuilt made this folder and removes it\n";
 
+// std::filesystem of GCC takes a link to a folder for the folder itself, and would
+// remove what is in there. So this goes by the attributes that Windows has.
+bool remove_all(const std::wstring& dir)
+{
+    WIN32_FIND_DATAW found{};
+    const HANDLE h = FindFirstFileW((dir + L"\\*").c_str(), &found);
+    if (h == INVALID_HANDLE_VALUE)
+        return false;
+    bool good = true;
+    do {
+        const std::wstring name = found.cFileName, path = dir + L"\\" + name;
+        if (name == L"." || name == L"..")
+            continue;
+        if (found.dwFileAttributes & FILE_ATTRIBUTE_READONLY)
+            SetFileAttributesW(path.c_str(), FILE_ATTRIBUTE_NORMAL);
+        if (!(found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+            good &= DeleteFileW(path.c_str()) != 0;
+        else if (found.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
+            good &= RemoveDirectoryW(path.c_str()) != 0; // the link, not what it leads to
+        else
+            good &= remove_all(path);
+    } while (FindNextFileW(h, &found));
+    FindClose(h);
+    return RemoveDirectoryW(dir.c_str()) != 0 && good;
+}
+
 void remove_folder(const std::string& dir)
 {
-    std::error_code ec;
+    std::wstring name = fs::path(dir).make_preferred().wstring();
+    name = name.starts_with(L"\\\\") ? L"\\\\?\\UNC" + name.substr(1) : L"\\\\?\\" + name; // any length
     for (int again = 0; again < 20; ++again) { // a virus scanner can hold a file for a moment
-        fs::remove_all(dir, ec); // removes links, not what they lead to
-        if (!ec || !fs::exists(dir, ec))
+        if (remove_all(name) || GetFileAttributesW(name.c_str()) == INVALID_FILE_ATTRIBUTES)
             return;
         Sleep(50);
     }

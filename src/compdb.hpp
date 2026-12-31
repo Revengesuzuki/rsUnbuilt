@@ -28,6 +28,9 @@ std::vector<Command> load_commands(const std::string& path, const std::function<
 
 std::vector<std::string> split_command(const std::string& s);
 
+// The arguments for GCC and Clang without those that write a file, and without the warnings.
+std::vector<std::string> plain_args(const std::vector<std::string>& in, const std::string& dir);
+
 // Options that write a file, whatever the compiler is asked to do.
 bool writes(const std::string& a);
 // The same, and the name of the file is the next argument.

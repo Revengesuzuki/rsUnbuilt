@@ -306,7 +306,7 @@ void add_builtin(const Command& c, OutputReader& r, bool definitions)
         const std::string& a = c.args[i];
         if (c.style == Style::Cl && (starts(a, "-FI") || starts(a, "-Tc") || starts(a, "-Tp") || starts(a, "-external:I") || starts(a, "-AI") || starts(a, "-FU")))
             continue;
-        if (a == "-D" || a == "-include" || a == "-include-pch" || a == "-I" || a == "-isystem" || a == "-iquote" || a == "-MF")
+        if (a == "-D" || a == "-include" || a == "-imacros" || a == "-include-pch" || a == "-I" || a == "-isystem" || a == "-iquote" || a == "-MF")
             ++i;
         else if (a.rfind("-D", 0) != 0 && a.rfind("-I", 0) != 0 && real_path(c, a) != real_path(c, c.file))
             args.push_back(a);

@@ -59,7 +59,7 @@ static bool starts(const std::string& s, const char* p) { return s.rfind(p, 0) =
 bool writes(const std::string& a)
 {
     for (const char* p : {"-ftime-trace", "-fstack-usage", "-fcallgraph-info", "-fdump-", "-save-stats", "--save-stats", "-ftest-coverage", "-fprofile-arcs",
-                          "-fdiagnostics-format=", "-fdiagnostics-add-output=", "-fdiagnostics-set-output=", "-fdeps-", "--output=", "-time=",
+                          "-fdiagnostics-format=", "-fdiagnostics-add-output=", "-fdiagnostics-set-output=", "-fdeps-", "--output=", "--output-pch=", "-output-pch=", "-time=",
                           "--write-", "--dependencies", "--user-dependencies", "-stats-file=", "-fproc-stat-report", "-gen-reproducer",
                           "-aux-info=", "--dump", "-fopt-info", "-emit-", "--emit-", "-fcrash-diagnostics-dir",
                           "-fixit", "-rewrite-", "-objcmt-", "-ccc-arcmt-modify", "-arcmt-"}) // Clang writes into the sources itself with these
@@ -68,12 +68,14 @@ bool writes(const std::string& a)
     return a == "--coverage" || a == "-coverage";
 }
 
-// -da and its like, one letter for each dump of GCC. It finds an "a" in -dynamic too.
-static bool dumps(const std::string& a) { return a.size() > 2 && starts(a, "-d") && a.find('=') == a.npos && !starts(a, "-dump"); }
+// -da and its like, one letter for each dump of GCC. It finds an "a" in -dynamic and
+// in -dumpbase=x too. These three have their value in the next argument.
+static bool dumps(const std::string& a) { return a.size() > 2 && starts(a, "-d") && a != "-dumpbase" && a != "-dumpbase-ext" && a != "-dumpdir"; }
 
 bool writes_next(const std::string& a)
 {
-    static const std::set<std::string> all = {"-o", "--output", "-MF", "-MT", "-MQ", "-MJ", "-dependency-file", "-dependency-dot", "-header-include-file", "-stack-usage-file",
+    // the backend has nothing to do here, but with -mllvm -stats it can write a file
+    static const std::set<std::string> all = {"-mllvm", "-mmlir", "-module-dependency-dir", "-o", "--output", "--output-pch", "-output-pch", "-MF", "-MT", "-MQ", "-MJ", "-dependency-file", "-dependency-dot", "-header-include-file", "-stack-usage-file",
                                               "-serialize-diagnostics", "--serialize-diagnostics", "-serialize-diagnostic-file", "-index-store-path", "-index-unit-output-path", "-ccc-objcmt-migrate", "-ccc-arcmt-migrate", "-main-file-name", "-aux-info", "-gen-cdb-fragment-path", "-diagnostic-log-file"};
     return all.count(a) != 0;
 }
@@ -138,25 +140,34 @@ void drop_launcher(std::vector<std::string>& args)
     }
 }
 
-// -Wp,-DX,-MD,x.d without the part that writes x.d
-std::string without_dependencies(const std::string& a)
+// What -Wp,-DX,-MD,x.d or -Xpreprocessor hands on, without the parts that write a file.
+std::vector<std::string> quiet_parts(std::vector<std::string> parts, const std::string& dir)
 {
-    std::string out = "-Wp";
-    std::vector<std::string> parts;
-    for (size_t b = 4; b <= a.size();) {
-        const size_t e = std::min(a.find(',', b), a.size());
-        parts.push_back(a.substr(b, e - b));
-        b = e + 1;
-    }
+    std::vector<std::string> out;
+    if (!expand_responses(parts, dir, false)) // the preprocessor of GCC opens them itself
+        return out;
     for (size_t i = 0; i < parts.size(); ++i) {
         const std::string& p = parts[i];
-        if (p == "-MD" || p == "-MMD" || p == "-MF" || p == "-MT" || p == "-MQ" || p == "-o")
+        if (p == "-MD" || p == "-MMD" || writes_next(p))
             ++i;
-        else if (!starts(p, "-M") && !starts(p, "-o"))
-            out += "," + p;
+        else if (!starts(p, "-M") && !starts(p, "-o") && !starts(p, "-W") && !writes(p) && !dumps(p) && p != "-S" && p != "-P")
+            out.push_back(p);
     }
-    return out == "-Wp" ? std::string() : out;
+    return out;
 }
+
+std::vector<std::string> split_commas(const std::string& s)
+{
+    std::vector<std::string> out;
+    for (size_t b = 0; b <= s.size();) {
+        const size_t e = std::min(s.find(',', b), s.size());
+        out.push_back(s.substr(b, e - b));
+        b = e + 1;
+    }
+    return out;
+}
+
+} // namespace
 
 std::vector<std::string> plain_args(const std::vector<std::string>& in, const std::string& dir)
 {
@@ -177,21 +188,30 @@ std::vector<std::string> plain_args(const std::vector<std::string>& in, const st
             i += writes_next(in[i + 1]) ? 3 : 1; // -Xclang -dependency-dot -Xclang x.dot, or -emit-pch of CMake
             continue;
         }
-        if (a == "-Xassembler") {
+        if (a == "-Xassembler" || a == "-Xlinker") {
             ++i;
             continue;
         }
+        if (starts(a, "-Xarch_") && i + 1 < in.size()) { // the two belong together
+            if (++i; plain_args({in[0], in[i]}, dir).size() > 1)
+                out.push_back(a), out.push_back(in[i]);
+            continue;
+        }
         if (a == "-Xpreprocessor" && i + 1 < in.size()) { // -Xpreprocessor -MD -Xpreprocessor x.d
-            const std::string& p = in[++i];
-            if (p == "-MD" || p == "-MMD" || writes_next(p))
-                i += i + 1 < in.size() && in[i + 1] == a ? 2 : 0;
-            else if (!starts(p, "-M") && !starts(p, "-o") && !writes(p))
+            std::vector<std::string> parts;
+            for (; i + 1 < in.size() && in[i] == a; i += 2)
+                parts.push_back(in[i + 1]);
+            --i;
+            for (auto& p : quiet_parts(std::move(parts), dir))
                 out.push_back(a), out.push_back(p);
             continue;
         }
         if (starts(a, "-Wp,")) {
-            if (const std::string rest = without_dependencies(a); !rest.empty())
-                out.push_back(rest);
+            std::string rest;
+            for (auto& p : quiet_parts(split_commas(a.substr(4)), dir))
+                rest += "," + p;
+            if (!rest.empty())
+                out.push_back("-Wp" + rest);
             continue;
         }
         // a precompiled header hides its branches; the header itself is still included
@@ -219,6 +239,8 @@ std::vector<std::string> plain_args(const std::vector<std::string>& in, const st
     return out;
 }
 
+namespace {
+
 // Apple's clang takes -arch more than once and compiles for each processor in
 // turn, but it does not preprocess that way. One list of arguments for each.
 std::vector<std::vector<std::string>> split_architectures(const std::vector<std::string>& args)
@@ -241,6 +263,30 @@ std::vector<std::vector<std::string>> split_architectures(const std::vector<std:
         out.push_back(std::move(one));
     }
     return out;
+}
+
+// cl.exe and clang-cl put what is in CL in front of their arguments and what is
+// in _CL_ behind them. That can be a /D, but also a /FA, so it is read like the
+// rest, and the compilers do not see it any more.
+void add_from_environment(std::vector<std::string>& args)
+{
+    static const auto both = [] {
+        std::vector<std::string> out[2];
+        for (int k : {0, 1}) {
+            const char* const name = k ? "_CL_" : "CL";
+            const char* const text = std::getenv(name);
+            for (std::string a : split_windows(text ? text : "")) {
+                if (const size_t at = a.find('#'); at != a.npos) // a "=" is not possible there
+                    a[at] = '=';
+                out[k].push_back(std::move(a));
+            }
+            remove_environment_variable(name);
+        }
+        return std::pair(out[0], out[1]);
+    }();
+    args.insert(args.begin() + 1, both.first.begin(), both.first.end());
+    // what stands behind /link is for the linker
+    args.insert(std::find_if(args.begin(), args.end(), [](auto& a) { return a == "/link" || a == "-link"; }), both.second.begin(), both.second.end());
 }
 
 // Is one of the first words Clang, also under the name cc?
@@ -361,6 +407,8 @@ std::vector<Command> load_commands(const std::string& path, const std::function<
             c.style = style_of(args[0]);
             // GCC reads a "\" in a response file in the way of a shell, on every system
             const bool windows = c.style != Style::Gnu || (on_windows && is_clang(args));
+            if (c.style != Style::Gnu)
+                add_from_environment(args);
             if (std::any_of(args.begin(), args.end(), [](auto& a) { return a.find('\0') != a.npos; }))
                 c.problem = "the command has a zero byte in it";
             else if (!expand_responses(args, c.dir, windows))

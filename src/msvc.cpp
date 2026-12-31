@@ -100,6 +100,10 @@ std::vector<std::string> plain_cl_args(const std::vector<std::string>& in, std::
                 break;
             continue;
         }
+        if (a == "-mllvm") {
+            ++i;
+            continue;
+        }
         if (a == "-Xclang" && i + 1 < in.size()) { // the two belong together
             const std::string& p = in[++i];
             if (writes_next(p))
@@ -129,13 +133,16 @@ std::vector<std::string> plain_cl_args(const std::vector<std::string>& in, std::
             drop |= a == p;
         if (a == "-o")
             ++i;
-        for (const char* p : {"-clang:-M", "-clang:-o", "-clang:-save", "-clang:-fprofile", "-clang:-fcoverage", "-clang:-Wp,-M", "-MJ"})
-            drop |= starts(a, p);
-        if (starts(a, "-clang:")) {
-            const std::string x = a.substr(7);
-            if (writes_next(x) && i + 1 < in.size() && (starts(in[i + 1], "/clang:") || starts(in[i + 1], "-clang:"))) // /clang:-MF /clang:x.d
-                ++i;
-            drop |= writes(x) || writes_next(x);
+        drop |= starts(a, "-MJ");
+        if (starts(a, "-clang:")) { // these go together: /clang:-MF /clang:x.d /clang:-Xclang /clang:-S
+            std::vector<std::string> all = {"clang"};
+            for (; i < in.size() && (starts(in[i], "/clang:") || starts(in[i], "-clang:")); ++i)
+                all.push_back(in[i].substr(7));
+            --i;
+            all = plain_args(all, ".");
+            for (size_t k = 1; k < all.size(); ++k)
+                out.push_back("-clang:" + all[k]);
+            continue;
         }
         if (!drop)
             out.push_back(a);
