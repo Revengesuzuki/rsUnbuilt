@@ -4,12 +4,14 @@
 #include "compdb.hpp"
 #include "condition.hpp"
 #include "json.hpp"
+#include "mirror.hpp"
 #include "names.hpp"
 #include "process.hpp"
 #include "record.hpp"
 #include "scan.hpp"
 #include "try.hpp"
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -1148,6 +1150,142 @@ static void test_next_to_the_option()
     CHECK(other < o.text.find("  SMALL  (") && o.has("  SMALL  ("));
 }
 
+// Broken, huge and hostile input. Nothing may crash, and nothing but the record may be written.
+static void test_hostile()
+{
+    Sandbox b;
+    auto listing = [&](const char* folder) {
+        std::string all;
+        std::vector<fs::path> found;
+        for (auto& e : fs::directory_iterator(b.dir / folder))
+            found.push_back(e.path().filename());
+        std::sort(found.begin(), found.end());
+        for (auto& f : found)
+            all += f.string() + " ";
+        return all;
+    };
+    b.write("a.c", "#ifdef OPT\nint x;\n#endif\nint y;\n");
+    b.write("empty.rsp", "");
+    b.write("again.rsp", "@again.rsp @again.rsp @again.rsp @again.rsp @again.rsp @again.rsp @again.rsp @again.rsp @again.rsp @again.rsp");
+
+    // every way to say -o, and other options that write a file
+    for (const char* flags : {"--output a.x", "--output=a.x", "-Wp,-w,-MD,a.x", "-Wp,-MMD,a.x", "--write-dependencies", "--write-user-dependencies", "-time=a.x",
+                              "-Xclang -dependency-dot -Xclang a.x", "-Xclang -header-include-file -Xclang a.x", "-Xclang -stats-file=a.x", "-fproc-stat-report=a.x"}) {
+        fs::create_directories(b.dir / "build");
+        b.write("build/compile_commands.json", "[{\"directory\": " + json_quote((b.dir / "build").string()) + ", \"file\": \"../a.c\", \"command\": " + json_quote(std::string(CXX) + " " + flags + " -c ../a.c") + "}]");
+        b.write("build/a.x", "mine");
+        CHECK(b.run({"record", "--job", "one", "-p", "build"}).code == 0);
+        CHECK(b.run({"try", "one.rsu.json", "-p", "build"}).code == 0);
+        std::string text;
+        CHECK(read_file((b.dir / "build/a.x").string(), text) && text == "mine");
+        CHECK(listing("build") == "a.x compile_commands.json ");
+        if (failed)
+            std::cerr << "with " << flags << "\n";
+        fs::remove_all(b.dir / "build");
+    }
+    CHECK(!load_commands((b.write("build/compile_commands.json", "[{\"file\": \"a.c\", \"command\": \"@empty.rsp\", \"directory\": \"..\"}]"), (b.dir / "build/compile_commands.json").string()))[0].problem.empty());
+    CHECK(!load_commands((b.write("build/compile_commands.json", "[{\"file\": \"a.c\", \"command\": \"cc @again.rsp\", \"directory\": \"..\"}]"), (b.dir / "build/compile_commands.json").string()))[0].problem.empty());
+
+    // conditions that no person writes
+    std::string many;
+    for (int i = 0; i < 20000; ++i)
+        many += "defined(A" + std::to_string(i) + ") || ";
+    std::string chain = "#if A0\nint a;\n";
+    for (int i = 1; i < 3000; ++i)
+        chain += "#elif A" + std::to_string(i) + "\nint a" + std::to_string(i) + ";\n";
+    for (const std::string& text : {"#if " + std::string(200000, '!') + "A\nint x;\n#endif\n", "#if " + many + "B\nint x;\n#endif\n", chain + "#endif\n",
+                                    std::string("#ifdef A\nint x;\n#endif\n#line 2147483647\nint y;\n")}) {
+        b.write("h.c", text);
+        b.write("one.rsu.json", "{\"format\": 1, \"job\": \"one\", \"commands\": 1, \"files\": {\"h.c\": {\"hash\": \"" + source_hash(text) + "\", \"entered\": []}}, \"macros\": {}, \"complete\": true}");
+        CHECK(b.run({"report", "one.rsu.json"}).code < 2);
+    }
+    fs::remove(b.dir / "h.c");
+
+    // a record names files, and they have to be in the project
+    for (const char* name : {"../a.c", "/etc/passwd", "src/../../a.c", ""}) {
+        b.write("one.rsu.json", "{\"format\": 1, \"job\": \"one\", \"commands\": 1, \"files\": {" + json_quote(name) + ": {\"hash\": \"0\", \"entered\": [1e300, -4]}}, \"macros\": {}, \"complete\": true}");
+        CHECK(b.run({"report", "one.rsu.json"}).code == 2);
+    }
+
+#ifdef __linux__
+    // more threads than the system gives
+    std::string j = "[";
+    for (int i = 0; i < 300; ++i)
+        j += std::string(i ? "," : "") + "{\"file\": \"a.c\", \"command\": \"false -DN=" + std::to_string(i) + "\"}";
+    b.write("build/compile_commands.json", j + "]");
+    auto r = run_process({"sh", "-c", "ulimit -v 900000; exec \"$0\" record --job many -p build -j 1000", TOOL}, b.dir.string(), [](std::string_view) {});
+    CHECK(r.status == 2); // and not 134, which is a crash
+#endif
+}
+
+// A folder in the project that is a link to another one there, and one that leads out of it.
+static void test_links()
+{
+    Sandbox b, other;
+    b.write("real/conf.h", "#undef OPT\n");
+    b.write("a.c", "#include \"link/conf.h\"\n#ifdef OPT\nint x = nothing;\n#endif\nint y;\n");
+    other.write("o.h", "#define OPT 1\n");
+    fs::create_symlink("real", b.dir / "link");
+    fs::create_symlink(other.dir, b.dir / "out");
+    b.database("build", {"a.c"}, "");
+    CHECK(b.run({"record", "--job", "one", "-p", "build"}).code == 0);
+    auto o = b.run({"try", "one.rsu.json", "-p", "build"});
+    CHECK(o.code == 1 && o.has("OPT  (-DOPT in a copy of conf.h:1"));
+    Mirror m(b.dir.string(), "");
+    CHECK(!m.redefine((b.dir / "out/o.h").string(), 1, "OPT", 2)); // that would be the file itself
+    std::string text;
+    CHECK(read_file((other.dir / "o.h").string(), text) && text == "#define OPT 1\n");
+    CHECK(read_file((b.dir / "real/conf.h").string(), text) && text == "#undef OPT\n");
+}
+
+// Names that a script lists in a header, and headers that say that they were read.
+static void test_made_by_the_build()
+{
+    Sandbox b;
+    std::string list = "enum names {\n";
+    for (int i = 0; i < 300; ++i)
+        list += "  SYM__word" + std::to_string(i) + " = " + std::to_string(i) + ",\n";
+    b.write("made/id.h", list + "};\n");
+    b.write("made/hand.h", "/* the colours, in the order of the wheel */\n" + [] {
+        std::string all = "enum colours {\n";
+        for (int i = 0; i < 300; ++i)
+            all += "  COL__tone" + std::to_string(i) + " = " + std::to_string(i) + ",\n";
+        return all + "};\n"; }());
+    b.write("emulate.h", "#ifndef EMULATE_H\n#define EMULATE_H\n#define device\nint turn(int);\n#endif\n");
+    b.write("kernel.h", "#ifdef EMULATE_H\n#define ON_CPU\n#else\n#ifdef USE_TURN\nint turned = builtin_turn(1);\n#endif\n#endif\n");
+    b.write("a.c", "#include \"made/id.h\"\n#include \"made/hand.h\"\n#include \"emulate.h\"\n#include \"kernel.h\"\n"
+                   "int first = SYM__word1 + COL__tone1;\n"
+                   "#ifdef WITH_MORE\nint second = SYM__other;\n#endif\n"
+                   "#ifdef WITH_TONES\nint third = COL__other;\n#endif\n"
+                   "#ifdef NOT_YET\nint fourth = nothing;\n#endif\n"
+                   "#ifdef DELETEDCODE\nint fifth = nothing;\n#endif\n");
+    b.database("build", {"a.c"}, "");
+    CHECK(b.run({"record", "--job", "one", "-p", "build"}).code == 0);
+    auto r = b.run({"report", "one.rsu.json"});
+    CHECK(!r.has("NOT_YET") && !r.has("DELETEDCODE") && r.has("not entered, constant condition: 2"));
+    auto o = b.run({"try", "one.rsu.json", "-p", "build"});
+    CHECK(o.code == 1 && o.has("1 option does not compile"));
+    CHECK(o.has("SYM__other: the build generates the names with SYM_"));
+    CHECK(o.has("a.c:10: ") && o.has("COL__other"));
+    CHECK(o.has("NOT TRIED, no switch was found that leads into the branch: 1\n  USE_TURN"));
+}
+
+// The source picks one of several ways, and the last #ifndef is for systems that have none of them.
+static void test_last_resort()
+{
+    CHECK(missing_names("use of unknown builtin '__builtin_gpu_align'").names == std::vector<std::string>{"__builtin_gpu_align"}); // clang
+    Sandbox b;
+    b.write("a.c", "#if defined(__GNUC__)\n#define LOCK_TYPE int\ntypedef int lock;\n#endif\n"
+                   "#ifndef LOCK_TYPE\ntypedef long lock;\n#ifdef __linux__\n#define LOCK_TYPE long\n#else\n#define LOCK_TYPE long long\n#endif\n#endif\n"
+                   "#ifndef WITH_CACHE\nint cache = missing;\n#define WITH_CACHE 0\n#endif\nlock l;\n");
+    b.write("CMakeLists.txt", "add_compile_definitions(WITH_CACHE)\n");
+    b.database("build", {"a.c"}, "-DWITH_CACHE");
+    CHECK(b.run({"record", "--job", "one", "-p", "build"}).code == 0);
+    auto r = b.run({"report", "one.rsu.json"});
+    CHECK(!r.has("LOCK_TYPE") && r.has("not entered, set by the source: 1"));
+    CHECK(r.code == 1 && r.has("WITH_CACHE off")); // a build file switches it on
+}
+
 int main()
 {
     test_json();
@@ -1175,6 +1313,10 @@ int main()
     test_line_directive();
     test_other_choice();
     test_next_to_the_option();
+    test_hostile();
+    test_links();
+    test_made_by_the_build();
+    test_last_resort();
     if (failed)
         std::cerr << failed << " checks failed\n";
     return failed != 0;
