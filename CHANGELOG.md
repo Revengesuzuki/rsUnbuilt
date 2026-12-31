@@ -17,6 +17,8 @@ Corrected, on every system:
   not looked at for it. Now it gets a job of its own.
 - A file that starts with the mark of UTF-8 lost the branch in its first line. Sources in UTF-16 are
   read too.
+- `report` took ten seconds for an `#elif` chain with 2,000 arms, and minutes on Windows. Now it takes less
+  than one on Linux.
 - Binary numbers such as `0b101` in an `#if` counted as 0.
 - When a folder of the project cannot be read, the program stops with 2 instead of working with half
   the project.
