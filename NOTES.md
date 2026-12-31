@@ -385,8 +385,9 @@ additions to `test_run` and `test_leaves_nothing`:
 - Every mark needs a `#line` behind it, and so does every `#endif`: the `#line` in a branch that is
   skipped counts for nothing, and all later lines would be wrong.
 - In C `cl.exe` names the word behind an unknown type, not the type (`word_in_front` in `msvc.cpp`).
-- Windows loads a DLL from the current folder. `SetDllDirectory("")` stops that, also for the
-  compilers. A test with a DLL in the build folder showed it.
+- Windows loads a DLL from the current folder. `SetDllDirectory("")` stops that for the program itself
+  only. With the name of a folder it also counts for the compilers that it starts. A test with a
+  DLL in the build folder showed both.
 - The Clang on the runner is older than its C++ library wants. The one in Visual Studio fits.
 
 ## Next
