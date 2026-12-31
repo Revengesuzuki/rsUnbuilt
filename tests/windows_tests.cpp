@@ -444,8 +444,8 @@ static void test_hostile()
     CHECK(o.code == 0);
     if (o.code)
         std::cerr << o.text;
-    auto holds = [&](std::initializer_list<const char*> parts) {
-        CHECK(o.code == 1);
+    auto holds = [&](int code, std::initializer_list<const char*> parts) {
+        CHECK(o.code == code);
         for (const char* part : parts)
             if (!o.has(part)) {
                 std::cerr << "no \"" << part << "\" in the answer\n";
@@ -453,11 +453,12 @@ static void test_hostile()
             }
     };
     o = b.run({"report", "one.rsu.json"});
-    holds({"WIDE  1 branch", "MARK  1 branch", "M7  1 branch", "D0  1 branch"});
+    holds(1, {"WIDE  1 branch", "MARK  1 branch", "M7  1 branch", "D0  1 branch"});
     CHECK(!o.has("OUTSIDE"));
     o = b.run({"try", "one.rsu.json", "-p", "build", "--option", "WIDE", "--option", "MARK", "--option", "X"});
-    holds({"wide.c:2: ", "MARK  (-DMARK, entered 1 of 1)"});
-    std::cerr << o.text;
+    // cl.exe takes the zero byte for the end of the file, so zero.c is broken without any option
+    CHECK(run_process({"cl", "/nologo", "/Zs", "zero.c"}, slashes(b.dir), [](std::string_view) {}).status != 0);
+    holds(2, {"wide.c:2: ", "MARK  (-DMARK, entered 1 of 1)", "zero.c: "});
     CHECK(all_files(other.dir) == outside);
     for (const char* name : {"loop", "out"}) // the junction only
         CHECK(RemoveDirectoryW((b.dir / name).c_str()));
