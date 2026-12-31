@@ -124,7 +124,11 @@ void remove_environment_variable(const char* name) { _putenv_s(name, ""); }
 
 void ignore_current_folder()
 {
-    SetDllDirectoryW(L"");
+    // This takes the place of the current folder. An empty name would do that for this
+    // program only, a folder counts for the compilers too.
+    wchar_t system[MAX_PATH] = {};
+    if (const UINT n = GetSystemDirectoryW(system, MAX_PATH); n == 0 || n >= MAX_PATH || !SetDllDirectoryW(system))
+        SetDllDirectoryW(L"");
     set_environment_variable("NoDefaultCurrentDirectoryInExePath", "1");
 }
 
