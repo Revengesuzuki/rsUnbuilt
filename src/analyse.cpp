@@ -8,6 +8,8 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <map>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 
@@ -69,13 +71,31 @@ std::string without_arguments(const std::string& cond)
     return out;
 }
 
+// The arms that can be closed and share no name with another arm of their chain. They
+// decide nothing about the others, and a chain can have thousands of them.
+std::vector<char> alone_in_chain(const Scan& s)
+{
+    std::map<std::pair<int, std::string>, int> arms; // that have this name, by chain
+    for (const Branch& x : s.branches) {
+        const auto ids = identifiers(x.cond);
+        for (auto& w : std::set<std::string>(ids.begin(), ids.end()))
+            ++arms[{x.chain, w}];
+    }
+    std::vector<char> out;
+    for (const Branch& x : s.branches) {
+        const auto ids = identifiers(x.cond);
+        out.push_back(x.kind != "else" && std::all_of(ids.begin(), ids.end(), [&](auto& w) { return arms[{x.chain, w}] == 1; }) && !solve(x, false).empty());
+    }
+    return out;
+}
+
 // #if A, #elif A && B: nothing opens the second arm. Unknown parts of a
 // condition can be anything, and so can one with too many ways to go through.
-bool dead(const Scan& s, const Branch& b)
+bool dead(const Scan& s, const Branch& b, const std::vector<char>& alone)
 {
     Ways all = {{}};
     for (const Branch& x : s.branches) {
-        if (x.chain != b.chain || x.line > b.line || x.kind == "else")
+        if (x.chain != b.chain || x.line > b.line || x.kind == "else" || (x.line != b.line && alone[size_t(&x - s.branches.data())]))
             continue;
         const Ways w = solve(x, x.line == b.line);
         if (w.size() >= most_ways)
@@ -221,6 +241,7 @@ Analysis analyse(const AnalysisInput& in)
         for (auto& a : r.allow)
             if (a.path && matches(a.text, f))
                 a.used = skip_file = true;
+        std::vector<char> alone;
         for (size_t i = 0; i < s.branches.size(); ++i) {
             const Branch& b = s.branches[i];
             ++r.branches;
@@ -245,7 +266,9 @@ Analysis analyse(const AnalysisInput& in)
                 continue;
             }
             auto v = r.project.judge(s, i, origins, on, off);
-            if (v.kind == Kind::Option && dead(s, b))
+            if (v.kind == Kind::Option && alone.empty())
+                alone = alone_in_chain(s);
+            if (v.kind == Kind::Option && dead(s, b, alone))
                 v = {Kind::Constant, {}, false};
             if (v.kind == Kind::Option) {
                 Kind why = Kind::Platform;
