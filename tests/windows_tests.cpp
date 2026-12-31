@@ -433,7 +433,7 @@ static void test_hostile()
     other.write("out.h", "#ifdef OUTSIDE\nint o;\n#endif\n");
     b.write("join.c", "#include \"loop/loop/out/out.h\"\nint j;\n");
     for (auto& [name, to] : {std::pair("loop", b.dir), std::pair("out", other.dir)})
-        CHECK(run_process({slashes(fs::path(std::getenv("SystemRoot")) / "System32/cmd.exe"), "/c", "mklink", "/J", (b.dir / name).make_preferred().string(), fs::path(to).make_preferred().string()}, slashes(b.dir), [](std::string_view) {}).status == 0);
+        CHECK(run_process({(fs::path(std::getenv("SystemRoot")) / "System32\\cmd.exe").string(), "/c", "mklink", "/J", (b.dir / name).make_preferred().string(), fs::path(to).make_preferred().string()}, slashes(b.dir), [](std::string_view) {}).status == 0);
     const auto outside = all_files(other.dir);
     std::string all = "[";
     for (const char* f : {"empty.c", "zero.c", "line.c", "deep.c", "many.c", "wide.c", "mark.c", "join.c"})
