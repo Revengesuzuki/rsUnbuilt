@@ -49,23 +49,29 @@ together. Then every command of the build has to compile with it. A command that
 asked from then on, so the search learns which files matter. The result is small, but nobody
 proves that it is the smallest.
 
-The ones after that are chosen by what they find in real projects. Measured on 31 December 2026,
-so far:
+2.0.0: Windows and `cl.exe`. The README lists both as not working, and a project whose Windows jobs
+use `cl.exe` cannot get a full answer today: every branch that only those jobs build is missing
+from the records. `cl.exe` writes `#line` in place of GCC's markers and has no
+`-fdirectives-only`, so the first question is how `record` can learn from it which branches were
+entered. The tests run on GitHub's `windows-latest`.
+
+3.0.0 is not chosen.
+
+Two other ideas were measured on 31 December 2026 and dropped, with 13 projects:
 
 - CMake options that have the same value in every job, and the source files that are never
-  compiled because of that. We switched each of 82 options in 8 projects by itself: 74
-  could be configured, and only 3 of them brought new files, 6 in all. All of them compiled,
-  apart from one switch that asks for another compiler. That is little, but the projects were small.
-- Options that compile alone and break together. 46 pairs that meet in one file, in 9 projects, and
-  none broke.
+  compiled because of that. We switched each of 135 options by itself. 122 could be configured, and
+  3 of those brought new files, 6 in all. The files compiled, apart from one switch that asks for
+  another compiler.
+- Options that compile alone and break together. Of 126 pairs that meet in one file one broke, and
+  that was an `#error` that says the two do not go together.
 
-Both need larger projects before one of them is chosen. If they find as little there, Windows
-and `cl.exe` come next.
+The projects are libraries in C and C++ of up to 575 files. Larger programs may be different.
 
 ## Decisions
 
 - C++20, standard library only. The JSON reader is part of the project.
-- Linux and macOS are the targets. Windows and `cl.exe` are out of the first version.
+- Linux and macOS are the targets. Windows and `cl.exe` are planned for 2.0.0.
 - Only options that a person can switch are findings. Branches that depend on
   the platform, the compiler or a library version are counted and can be
   listed, but they do not fail the run.
