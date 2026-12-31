@@ -21,6 +21,28 @@
 #include <unistd.h>
 #endif
 
+// what compiles the projects in here, on macOS Clang is called gcc
+#ifdef __clang__
+static const bool with_clang = true;
+#else
+static const bool with_clang = std::string(CXX).find("clang") != std::string::npos;
+#endif
+
+// The tests are written for Linux, where _WIN32 is the other platform, and for compilers that
+// define __GNUC__. Clang for Windows does not.
+static std::string for_here(std::string text)
+{
+#ifdef _WIN32
+    std::vector<std::pair<std::string, std::string>> words = {{"_WIN32", "@"}, {"__linux__", "_WIN32"}, {"@", "__linux__"}};
+    if (with_clang)
+        words.insert(words.end(), {{"__GNUC__", "__clang__"}, {"_MSC_VER", "__SUNPRO_CC"}});
+    for (auto& [from, to] : words)
+        for (size_t p = 0; (p = text.find(from, p)) != text.npos; p += to.size())
+            text.replace(p, from.size(), to);
+#endif
+    return text;
+}
+
 static void record_one(const Sandbox& b)
 {
     const auto o = b.run({"record", "-p", "one", "--job", "one"});
@@ -449,7 +471,7 @@ static void test_either()
 {
     Sandbox b;
     b.write("CMakeLists.txt", "option(WITH_PIPES x)\noption(WITH_THREADS x)\nadd_definitions(-DWITH_THREADS)\n");
-    b.write("a.cpp", "#if defined(_WIN32) || defined(USE_WIDE)\nint wide = \"x\";\n#endif\n"          // 1
+    b.write("a.cpp", for_here("#if defined(_WIN32) || defined(USE_WIDE)\nint wide = \"x\";\n#endif\n"          // 1
                      "#if (defined(__sun) && defined(OLD_SUN)) || TRACE_LEVEL\nint trace;\n#endif\n"      // 4
                      "#ifdef _WIN32\nint w;\n#elif defined(HAVE_PIPE) || defined(WITH_PIPES)\nint p;\n#endif\n" // 7, 9
                      "#if !defined(_WIN32) && !defined(QUIET)\nint loud;\n#else\nint quiet;\n#endif\n"  // 12, 14
@@ -464,8 +486,8 @@ static void test_either()
                      "#if defined(__cplusplus) && defined(HAVE_FAST) && defined(WITH_FAST)\nint f;\n#endif\n#if defined(HAVE_FAST) && !defined(__cplusplus)\n#ifdef IN_C\nint in;\n#endif\n#endif\n"
                      "#if defined(HAVE_FAST) && !defined(WITH_THREADS)\nint ft;\n#endif\n#if defined(HAVE_SLOW) && defined(WITH_SLOW)\nint sl;\n#endif\n"
                      "#define ON_VMS 0\n#define ON_ELF 1\n#if ON_VMS && defined(FOR_VMS)\nint vm;\n#endif\n#if ON_ELF\nint el;\n#endif\n#if ON_ELF && defined(FOR_ELF)\nint fe;\n#endif\n"
-                     "#if defined(_WIN32) || defined(BUILT_HERE)\nint x;\n#endif\n#ifdef BUILT_HERE\nint y;\n#endif\n"); // 35, 38
-    b.database("one", {"a.cpp"}, "-DWITH_THREADS -DNEVER_OFFERED -DHAVE_FAST=1 '-DAT_LEAST(x)=(x<3)'");
+                     "#if defined(_WIN32) || defined(BUILT_HERE)\nint x;\n#endif\n#ifdef BUILT_HERE\nint y;\n#endif\n")); // 35, 38
+    b.database("one", {"a.cpp"}, "-DWITH_THREADS -DNEVER_OFFERED -DHAVE_FAST=1 \"-DAT_LEAST(x)=(x<3)\"");
     record_one(b);
     auto o = b.run({"report", "one.rsu.json"});
     CHECK(o.code == 1);
@@ -493,7 +515,7 @@ static void test_unclear()
                      "#if defined(AT_LEAST) && AT_LEAST(9) && defined(ASKED_IN_VAIN)\nint av;\n#endif\n"
                      "#if defined(AT_LEAST) && AT_LEAST(0) && defined(ASKED_FIRST)\nint af;\n#endif\n"
                      "#define IS_ON(x) x\n#ifndef MY_TRACE\n#define MY_TRACE 0\n#endif\n#if IS_ON(MY_TRACE)\nint mt;\n#endif\n#if IS_ON(NOBODY_SAID)\nint nb;\n#endif\n");
-    b.database("one", {"a.cpp"}, "'-DAT_LEAST(x)=(x<3)'");
+    b.database("one", {"a.cpp"}, "\"-DAT_LEAST(x)=(x<3)\"");
     record_one(b);
     auto o = b.run({"report", "one.rsu.json"});
     for (const char* x : {"KNOWN", "STILL_OLD", "EITHER_WAY", "ZERO_IN_IT", "ASKED_FIRST", "MY_TRACE"})
@@ -654,7 +676,7 @@ static void test_try_harder()
                         "#ifdef FOR_SCREENS\nvoid show(screen_t *s);\n#endif\n" // screen.h has to come first
                         "#ifdef REMOTE\n#define near_open far_open\n#endif\nint near_open(int a);\nint far_open(long b);\n");
     b.write("screen.h", "typedef int screen_t;\n");
-    b.write("a.c", "#include \"config.h\"\n#include \"types.h\"\n"
+    b.write("a.c", for_here("#include \"config.h\"\n#include \"types.h\"\n"
                    "#ifdef WITH_WALK\nint walk(tree *t) { return t->left; }\n#endif\n" // needs WITH_TREE
                    "#if SPEED == 3\nint fast = missing_fast;\n#endif\n"                  // set in config.h
                    "#ifdef WITH_LOG\nint log_level;\n#endif\n"                           // taken away in config.h
@@ -672,7 +694,7 @@ static void test_try_harder()
                    "#ifndef MODE_SAFE\n#define MODE_SAFE 7\n#endif\n#ifndef MODE\n#define MODE 1\n#endif\n#if MODE == MODE_SAFE\nint safe;\n#endif\n"
                    "#if WITH_RED\nint lamp = 1;\n#elif WITH_BLUE\nint blue;\n#endif\n#if WITH_BLUE\nchar lamp = 2;\n#endif\n" // one of them
                    "#ifdef NESTED\nint outer(void)\n{\n    int inner(void) { return 1; }\n    return inner();\n}\n#endif\n" // GCC has that
-                   "int main(void) { return 0; }\n");
+                   "int main(void) { return 0; }\n"));
     const std::string cc = std::string(CXX).find("clang") != std::string::npos ? "clang" : "gcc";
     b.database("one", {"a.c"}, "-std=c99", cc);
     record_one(b);
@@ -699,11 +721,10 @@ static void test_try_harder()
     CHECK(after("asks for something else", "  FOR_SCREENS  (-DFOR_SCREENS") && o.has("screen_t is in screen.h, which is not included"));
     CHECK(after("errors in other code", "  REMOTE  (-DREMOTE"));
     CHECK(after("written for another platform", "  EXPLORER  (-DEXPLORER"));
-#ifdef __clang__ // also when it is called gcc, as on macOS
-    CHECK(after("written for another platform", "  NESTED  (-DNESTED"));
-#else
-    CHECK(o.text.find("  NESTED  (-DNESTED") > o.text.find("\ncompiles: "));
-#endif
+    if (with_clang)
+        CHECK(after("written for another platform", "  NESTED  (-DNESTED"));
+    else
+        CHECK(o.text.find("  NESTED  (-DNESTED") > o.text.find("\ncompiles: "));
 
     // the project was not touched and the copy is gone
     std::string text;
@@ -750,7 +771,9 @@ static void test_not_ours()
     CHECK(o.has("  CACHED  (-DCACHED -DROOMY, entered 1 of 1)"));
     CHECK(o.has("  ENDIAN_LITTLE off  (-DENDIAN_BIG -UENDIAN_LITTLE, entered 1 of 1)"));
     CHECK(o.has("LIMIT_LOW is for you to define, see the comment in b.cpp:13"));
-    CHECK(o.text.find("  SIMD  (") < o.text.find("compiles: ")); // GCC does not know the word, Clang names a flag
+#ifndef _WIN32 // there both know the word
+    CHECK(o.text.find("  SIMD  (") < o.text.find("compiles: ")); // GCC does not know it, Clang names a flag
+#endif
     CHECK(o.text.find("  THROWS  (") < foreign);
     CHECK(!o.has("TEST_AND_SET"));
     CHECK(o.has("  INNER  (-DINNER in a copy of b.cpp:7, entered 1 of 1)"));
@@ -839,7 +862,14 @@ static void test_not_the_option()
     b.database("one", {"wrap.cpp", "old.cpp", "tiny.cpp", "one.cpp", "two.cpp", "three.cpp", "four.cpp", "open.cpp", "hash.cpp", "hash2.cpp", "facts.cpp", "gnu2.cpp", "deep.cpp", "wide.cpp", "asm.cpp", "asm2.cpp", "crypt.cpp", "opcodes.cpp", "texts.cpp", "print.cpp", "ban.cpp", "engine.cpp"}, "-DWITH_SSL -DFRAMEWORK -DUSE_PLUS -fno-exceptions -fno-rtti -Ithird_party/libtiny/include");
     record_one(b);
     auto o = b.run({"try", "one.rsu.json", "-p", "one"});
-    CHECK(o.code == 1 && o.has("9 options do not compile"));
+#ifdef _WIN32 // MASM is no other platform there
+    const char* const broken = "10 options do not compile";
+#else
+    const char* const broken = "9 options do not compile";
+#endif
+    CHECK(o.code == 1 && o.has(broken));
+    if (!o.has(broken))
+        std::cerr << o.text;
     auto under = [&](const char* title, const char* option) {
         const size_t w = o.text.find(option), t = w == o.text.npos ? w : o.text.rfind("\n" + std::string(title), w);
         return t != o.text.npos && o.text.find("\n  ", t + 1) != o.text.npos && [&] {
@@ -882,13 +912,15 @@ static void test_not_the_option()
     CHECK(under("written for another platform", "  LOCK_STYLE  ("));
     CHECK(under("DOES NOT COMPILE, errors inside", "  HARDEN  ("));
     CHECK(under("written for another platform", "  HALF_WORDS  ("));
+#ifndef _WIN32
     CHECK(under("written for another platform", "  MAKE_X64_MASM  ("));
+    CHECK(under("written for another platform", "  SORT_S  ("));
+    CHECK(under("written for another platform", "  BREAKS  ("));
+#endif
     CHECK(under("asks for something else", "  LIB_MODULE  (") && o.has("belongs into a C++20 module"));
     CHECK(under("asks for something else", "  BUILD_TEXT  ("));
     CHECK(under("written for another platform", "  FSTYPE_IN_STAT  ("));
-    CHECK(under("written for another platform", "  SORT_S  ("));
     CHECK(under("written for another platform", "  USE_CUDA  ("));
-    CHECK(under("written for another platform", "  BREAKS  ("));
     CHECK(under("written for another platform", "  SHADER  ("));
     CHECK(under("asks for something else", "  STRICT_SIZE  ("));
     CHECK(under("asks for something else", "  CATCHES  ("));
@@ -971,7 +1003,7 @@ static void test_build_next_door()
 static void test_closed()
 {
     Sandbox b;
-    b.write("a.cpp", "#ifdef __cplusplus\n#define ARCH_CPP 1\n#endif\n"
+    b.write("a.cpp", for_here("#ifdef __cplusplus\n#define ARCH_CPP 1\n#endif\n"
                      "#if ARCH_CPP\nint a;\n#elif defined(BOARD)\nint b;\n#endif\n"           // the compiler takes the first arm
                      "#ifdef _MSC_VER\nint c;\n#elif defined(SMALL)\nint d;\n#endif\n"           // not here
                      "#if ARCH_CPP && !defined(NO_FAST)\nint e;\n#elif defined(SLOW)\nint f;\n#endif\n" // -DNO_FAST opens it
@@ -984,7 +1016,7 @@ static void test_closed()
                      "#ifndef TASTE\n#define TASTE 1\n#endif\n#define PICK TASTE\n"
                      "#if PICK\nint n;\n#elif defined(BY_HAND)\nint o;\n#endif\n"             // TASTE can be changed
                      "#if DUO\nint p;\n#elif DUO && TRIO\nint q;\n#elif defined(TRIO)\nint r;\n#endif\n"
-                     "#ifdef LIB_SVE_WIDTH\nint s = svcntw();\n#endif\n#ifdef LIB_ZEPHYR_PORT\nint t;\n#endif\n#ifdef NOT_NEEDED\nint u;\n#endif\n");
+                     "#ifdef LIB_SVE_WIDTH\nint s = svcntw();\n#endif\n#ifdef LIB_ZEPHYR_PORT\nint t;\n#endif\n#ifdef NOT_NEEDED\nint u;\n#endif\n"));
     b.database("one", {"a.cpp"}, "");
     record_one(b);
     auto o = b.run({"report", "one.rsu.json", "--all"});
@@ -1451,9 +1483,9 @@ static void test_last_resort()
 {
     CHECK(missing_names("use of unknown builtin '__builtin_gpu_align'").names == std::vector<std::string>{"__builtin_gpu_align"}); // clang
     Sandbox b;
-    b.write("a.c", "#if defined(__GNUC__)\n#define LOCK_TYPE int\ntypedef int lock;\n#endif\n"
+    b.write("a.c", for_here("#if defined(__GNUC__)\n#define LOCK_TYPE int\ntypedef int lock;\n#endif\n"
                    "#ifndef LOCK_TYPE\ntypedef long lock;\n#ifdef __linux__\n#define LOCK_TYPE long\n#else\n#define LOCK_TYPE long long\n#endif\n#endif\n"
-                   "#ifndef WITH_CACHE\nint cache = missing;\n#define WITH_CACHE 0\n#endif\nlock l;\n");
+                   "#ifndef WITH_CACHE\nint cache = missing;\n#define WITH_CACHE 0\n#endif\nlock l;\n"));
     b.write("CMakeLists.txt", "add_compile_definitions(WITH_CACHE)\n");
     b.database("build", {"a.c"}, "-DWITH_CACHE");
     CHECK(b.run({"record", "--job", "one", "-p", "build"}).code == 0);

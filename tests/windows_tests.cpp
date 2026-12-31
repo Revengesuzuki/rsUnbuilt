@@ -233,11 +233,20 @@ static void test_planted()
     wchar_t system[MAX_PATH] = {};
     GetSystemDirectoryW(system, MAX_PATH);
     fs::copy_file(fs::path(system) / "version.dll", b.dir / "build/rsu-planted.dll");
-    set_environment_variable("PATH", slashes(path.dir) + ";" + before);
+    // As it is started otherwise, with the folder of the command as the current one.
+    PROCESS_INFORMATION child{};
+    STARTUPINFOW how{};
+    how.cb = sizeof how;
+    CHECK(CreateProcessW((path.dir / "loader.exe").c_str(), nullptr, nullptr, nullptr, FALSE, 0, nullptr, (b.dir / "build").c_str(), &how, &child));
+    WaitForSingleObject(child.hProcess, 20000);
+    std::string text;
+    CHECK(read_file(slashes(b.dir / "build/loaded"), text) && text == "yes"); // so the DLL is a good one
+    fs::remove(b.dir / "build/loaded");
+    text.clear();
+    set_environment_variable("PATH", ".;" + slashes(path.dir) + ";" + before);
     database(b, {"a.c"}, "", "loader.exe");
     b.run({"record", "--job", "two", "-p", "build"});
     set_environment_variable("PATH", before);
-    std::string text;
     CHECK(read_file(slashes(b.dir / "build/loaded"), text) && text == "no");
     if (text != "no")
         std::cerr << "a DLL from the build folder: " << (text.empty() ? "the program did not run" : text) << "\n";
