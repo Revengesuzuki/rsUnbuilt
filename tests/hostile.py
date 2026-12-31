@@ -445,6 +445,21 @@ def writers():
         "-fdump-go-spec=go.txt",
         "-fdump-noaddr",
         "-fverbose-asm",
+        "-O2 -da",
+        "-O2 -dynamic",
+        "-O2 -fopt-info-all=opt.txt",
+        "-aux-info=proto.txt",
+        "-emit-interface-stubs",
+        "-Xclang -emit-obj",
+        "-Xclang -S",
+        "-Xclang -fixit",
+        "-Xclang -fixit=x",
+        "-Xclang -rewrite-objc",
+        "-Xclang -serialize-diagnostic-file -Xclang s.dia",
+        "-Xclang --emit-symbol-graph=sg",
+        "-objcmt-migrate-all",
+        "-Xclang -objcmt-migrate-all",
+        "-ccc-objcmt-migrate mig",
     ]
     for f in F:
         fresh()

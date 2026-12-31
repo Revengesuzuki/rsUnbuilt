@@ -160,9 +160,14 @@ static void test_commands()
             " {\"directory\": \"..\", \"file\": \"b.cpp\", \"command\": \"g++ -fmodule-mapper=there.modmap @there.modmap @b.o.modmap -c -- b.cpp\"},"
             " {\"directory\": \"..\", \"file\": \"c.c\", \"command\": \"gcc --coverage -ftime-trace=x -fstack-usage -fdump-tree-all -fdiagnostics-format=json -aux-info c.txt -c c.c\"},"
             " {\"directory\": \"..\", \"file\": \"d.F95\", \"command\": \"gfortran -c d.F95\"},"
-            " {\"directory\": \"..\", \"file\": \"e.c\", \"command\": \"/usr/bin/cmake -E env X=1 gcc -c e.c\"}]");
+            " {\"directory\": \"..\", \"file\": \"e.c\", \"command\": \"/usr/bin/cmake -E env X=1 gcc -c e.c\"},"
+            " {\"directory\": \"..\", \"file\": \"f.c\", \"command\": \"gcc -O2 -da -dynamic -dumpbase f -fopt-info-all=x -aux-info=y -emit-interface-stubs -index-store-path z"
+            " -Xclang -fixit -Xclang -Wno-all -Xclang -serialize-diagnostic-file -Xclang s -Xclang -S -Xclang -disable-free -c f.c\"},"
+            " {\"directory\": \"..\", \"file\": \"g.c\", \"command\": \"clang-cl /c /clang:-MF /clang:x.d /clang:-emit-interface-stubs /clang:-O3 -Xclang -fixit -Xclang -Wno-all -Xclang -disable-free g.c\"}]");
     c = load_commands(slashes(b.dir / "mod") + "/compile_commands.json");
-    CHECK(c.size() == 5);
+    CHECK(c.size() == 7);
+    CHECK(c[6].args == (std::vector<std::string>{"clang-cl", "-clang:-O3", "-Xclang", "-disable-free", "g.c"}));
+    CHECK(c[5].args == (std::vector<std::string>{"gcc", "-O2", "-dumpbase", "f", "-Xclang", "-disable-free", "f.c"}));
     CHECK(c[4].args == (std::vector<std::string>{"/usr/bin/cmake", "-E", "env", "X=1", "gcc", "e.c"}));
     CHECK(c[0].args == (std::vector<std::string>{"g++", "-fmodules-ts", "-x", "c++", "a.cpp"}));
     CHECK(c[1].args == (std::vector<std::string>{"g++", "-fmodule-mapper=there.modmap", "-x", "c++-module", "b.cpp"}));
