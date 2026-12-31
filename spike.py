@@ -2,30 +2,30 @@
 # The projects are not ours, so the log has numbers in the place of names, and what was found
 # is encrypted for the one who asked.
 import base64, hashlib, json, os, re, shutil, subprocess, sys, time
-PORTS = ['0ea55c28f801', '8ad3f20d0fbe', '1675428c4810', 'dc436b329f4d', '64953ce378e5', '7cf4307d3f73', 'c35bd1bd2e2e', '456b84bf66f8', '33f4f67ac812', '3e7fb11a43ca', 'e12ce8285efc', 'd415ca86d714', 'bc2aa557a0a3', '7a49386a3e44', '4af1f2853a79', '9734d5356369', 'ac325890515c', '7ce7af7c6e5e', '7e4f0fd452be', 'c453e8a8a258', 'd846fc5d0425', '3ba51a8839fd', '9a30f6212b16', '95f2e560bdf4', 'c63e082dd70f', '866ae556fee6', 'a48a707eb53f', '965bf9b55ad0', 'a422afc28aaa', '7d75315954fd', 'af59e3c593ac', 'ff2a9a407f63', '242daddb4ed7', 'ad55a1e09123', '706b47ce7302', '61f2e49ece58', '71277441e2cf', '35b7192134ea', '3d6456d27c73', '88e7cb8164be']
+PORTS = ['1675428c4810', '33f4f67ac812', '4af1f2853a79', 'd846fc5d0425', 'a48a707eb53f', '242daddb4ed7', '3d6456d27c73']
 CERT = """-----BEGIN CERTIFICATE-----
-MIIEATCCAmmgAwIBAgIUYUeYalWR50jPtgmpvjGN1CmSwwkwDQYJKoZIhvcNAQEL
-BQAwEDEOMAwGA1UEAwwFdHJpYWwwHhcNMjYxMjMxMTcwMjMxWhcNMjcwMTMwMTcw
-MjMxWjAQMQ4wDAYDVQQDDAV0cmlhbDCCAaIwDQYJKoZIhvcNAQEBBQADggGPADCC
-AYoCggGBANWTd1Wst5UjS6X6eaaLne/Oz2bWfC5QjC/qaXzO3gfF6wjc8MtuvP3R
-K1FQWWzYJExP0oqXLgmFsOMJ/iun+tlks51cpVSFoVzKz2esiV/SP24N0PKtuwSy
-c+Vh5iQT9Wi7WmLb8JH/QWpIFGcUsPnj1zcaITCwIfiX4xJvbyYD6L8D92jebzxa
-pT4tv5K6jJKIC6dwSgH0LgWyXDVerPlLTormpz1z2RMSQdUB1TwYrfQOReK0alyN
-QaU744vSr/83c0CSWO9scfr7uvGcEAiOlNBHyxvTRRR/8GyDCiOLqRv32ybSrKUm
-38DuwTwVmcRIMH3zRDKq4mTNZj1AF+7x5Z/xgyOxfCEtxj4xJaWMOlqwf6V18Pwj
-aRcjwuf9Bqd/uNoJEYecn5RXtcl9PcEWU3IxoJ8C60MnZdG3/erAj1Qu5984H5xA
-t/hRu4xwSjElWrKwmHOrSmOb0KAP1Uhcf/B42PgpqBpikN23glKv/AmNqSkH9N8V
-2bY2UUSmcwIDAQABo1MwUTAdBgNVHQ4EFgQUPZBT7XXL6e3pbZqq0UKN26TAqwIw
-HwYDVR0jBBgwFoAUPZBT7XXL6e3pbZqq0UKN26TAqwIwDwYDVR0TAQH/BAUwAwEB
-/zANBgkqhkiG9w0BAQsFAAOCAYEAY6bTUlq/pVQjJsXjtnlSW2Zsv76KldrEH9DP
-lHyPiUk03p2lyLE4wg2LamRVY01mY2hi6cYd+gsDB1d9rVogQh5yZIwwFrVC5wmu
-2dcP92AZykGKfB/QLBeUufy7kVTOco7CYAPm3A1N59ooMeONjHoNlyMeOIvXjVaO
-3I4kZWbnO2An+D8iuyh/PSJ7F2GZ0bVeDPXI8o24i7y4FFnhGiTfCIFyHSb9urWE
-tf75C9MiQDlDkUYKjnPoB8MftUzU1VM8uBBa/hRnyEpfXYhGFEQYT6qC8wItyBIG
-HFYNDusWbFE7CoimArXc3Bsii1jbwQowb7EypTV89qGGQOUBayHXIJpsPrRdpp5X
-bCUgrQvICq4Ouu92jTFJ72aKIsEKK4PNzoj7kzVlb9w/xFCTsgIoOtEUv1O0IqOk
-ulSyvFS2Cec/+Axv2/dYvWq44RZuShbUlieRpSpER1Be/Ex8cew91smQb2QXm4gU
-Kp7dLy1pLBfhlQIDUPKlPdeohiTc
+MIIEATCCAmmgAwIBAgIUeVyaHSuuQCrGOXDWoI6Av06MwEswDQYJKoZIhvcNAQEL
+BQAwEDEOMAwGA1UEAwwFdHJpYWwwHhcNMjYxMjMxMTg1ODQ4WhcNMjcwMTMwMTg1
+ODQ4WjAQMQ4wDAYDVQQDDAV0cmlhbDCCAaIwDQYJKoZIhvcNAQEBBQADggGPADCC
+AYoCggGBAKn+gBjObqR7mwb2yzxd9xUGLWXnpaxJdg0yHaBYH6jKrcUn8UzypKQJ
+yEMU7mCZW4IlPMX2+9l2u2vxUaaTH1AzC9rBlhiXBBgYO1O3PVS2QWWA0Qh2RRkK
+sYJRAbmevooPaRvdzMsRhbqJabSFU6K/hlwWNGLh83yTQs+/8Wib8/OhOV6ZPOm/
+MdPjsA4L8/+T4QBfCba1mWkzqDr5ywWcnJEkafGwA3HK0dbQKavznUFnGQ3wcmGT
+LPuVkWodz7wtMr8T0HeL10vgzxqfo4LRqJzDWzDvCSjoW2Mkrj95i1FaLzFSnd/K
+ozZkvcWLb7cUO9NaSWKGvpwdUQa2KB7hN5U8QlR6pT8W5jgxRIFuKKkGzlzGsatn
+RpcgUZ6XQ8bhu6WdOCgcAwWBf95dn7Z4ZVr0k7lVUL3Ydo2BopTbqK5Ie3wg1Io9
+ovI4eaTVkV5U7ZvDt3Lc3UIPCaXrmmPUq67zEYEfZi6zT+UQPOQYLZL61VjgEK7m
+G+YWf2dvzwIDAQABo1MwUTAdBgNVHQ4EFgQUTNXtzlusMx/ljKf4MGZKcTBjfkcw
+HwYDVR0jBBgwFoAUTNXtzlusMx/ljKf4MGZKcTBjfkcwDwYDVR0TAQH/BAUwAwEB
+/zANBgkqhkiG9w0BAQsFAAOCAYEAOVDeiWO9mtCfrIkzhFIIRBq6o9IAazt4Q/JJ
+6iRRW67dgJwet3HBsLkpY+xS7yjd9/toNBn8Y/+hl1Gx39mRoq89FH30waERGtRL
+t9BR+FclVWYaZJ34psGkwq5f97A8SoOTbWR4OUe4ey1tlQOqWDkTX6szYZyTnbVk
+Dyx8TBBsmjcK3ka7eSr3+Fbf2oqpgtTRVtcgndOK8lWgYZgpvmHG+cKFqBdXzXVq
+2/RQ08jxE/+p7+hTxXw5KPts5owxhpNSfnDqKyzqzqOYoKZW+opKtNXAKWkXFlGQ
+doEyPRBZ2E0V5O+PaIKFKDtjhQsOa1P/oKo/dy7H4UGW4UMii+wT08eG/X0iUKvI
+KIKVZuyKxjJodAT/NcNOhnIQg3Xr/SncPQfL3VKbvniHerQuGWmeVh0r3MYstOvx
+h3CRI7JrOuxjL958Nt0a/l+NCrc/G0OxmDPwkpVC/wpFnDW8vMb4EvTEOQMbk5mV
+Q34nqlII65exToq5vIcmhgAlBYc0
 -----END CERTIFICATE-----
 """
 tool = os.path.abspath(sys.argv[1]); part, parts = int(sys.argv[2]), int(sys.argv[3])
@@ -54,8 +54,8 @@ def files(d):
 def entered(f):
     return {(n, l) for n, v in json.load(open(f, encoding='utf-8'))['files'].items() for l in v['entered']}
 known = {hashlib.sha256(p.encode()).hexdigest()[:12]: p for p in os.listdir(vcpkg + '/ports')}
-for i, h in enumerate(PORTS):
-    if i % parts != part:
+for i, h in zip(range(2, 41, 6), PORTS): # what was not read in the run before
+    if i // 6 % parts != part:
         continue
     port = known.get(h)
     if not port:
@@ -85,11 +85,11 @@ for i, h in enumerate(PORTS):
                 try: text = open(src + '/' + f, encoding='latin1').read().split('\n')[l - 1]
                 except OSError: text = '?'
                 show.append(f'{who} {f}:{l} {text.strip()}')
-        secret.append(f'## {i} different\n' + '\n'.join(show[:150]))
+        secret.append(f'## {i} different\n' + '\n'.join(show[:40]))
     c, o, t = run([tool, 'report', w + '/cl.rsu.json', '--root', src])
     secret.append(f'## {i} report {c}\n{o[-6000:]}')
     c, o, t = run([tool, 'try', w + '/cl.rsu.json', '-p', build] + base)
-    line += f'\n{i} try {c} {t:.0f}s ' + '; '.join(re.findall(r'^\S.*: \d+$', o, re.M)); secret.append(f'## {i} try {c}\n{o[-40000:]}')
+    line += f'\n{i} try {c} {t:.0f}s ' + '; '.join(re.findall(r'^\S.*: \d+$', o, re.M)); secret.append(f'## {i} try {c}\n{o[-20000:]}')
     c, o, t = run([tool, 'plan', w + '/cl.rsu.json', '-p', build, '--json', w + '/plan.json'] + base)
     line += f'\n{i} plan {c} {t:.0f}s'; secret.append(f'## {i} plan {c}\n{o[-6000:]}')
     after = files(src), files(build)
@@ -109,12 +109,12 @@ for i, h in enumerate(PORTS):
                 cmd = re.sub(r'\s[/-]F[od]\S+', '', e['command']) + f' /Fo"{jd}/obj/{n}.obj" /Fd"{jd}/obj/{n}.pdb"'
                 p = subprocess.run(cmd, cwd=e['directory'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
                 if p.returncode:
-                    bad += 1; secret.append(f"## {i} {j['name']} fails: " + p.stdout.decode('latin1')[-600:])
+                    bad += 1; secret.append(f"## {i} {j['name']} fails: {cmd[:300]}\n" + p.stdout.decode('latin1')[-600:])
             json.dump(d, open(jd + '/compile_commands.json', 'w'))
             c, o, t = run([tool, 'record', '--job', j['name'], '-p', jd, '-o', jd + '.rsu.json'] + base)
             new = entered(jd + '.rsu.json') - entered(w + '/cl.rsu.json') if os.path.exists(jd + '.rsu.json') else set()
             line += f"\n{i} job {len(d)} commands {bad} fail, record {c}, {len(new)} new branches"
-        secret.append(f'## {i} plan.json ' + json.dumps(plan)[:8000])
+        secret.append(f'## {i} plan.json ' + json.dumps(plan)[:2500])
     print(line, flush=True)
 text = '\n'.join(secret).encode()
 print(len(text), 'bytes for the one who asked')
