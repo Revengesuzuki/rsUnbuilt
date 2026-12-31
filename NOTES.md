@@ -211,6 +211,10 @@ again.
   still wrong.
 - With Clang 18, 655 options of 14 of these projects under the same heading and 9 under another
   one. One more had been a message of Clang that `missing_names` did not know.
+- The list of 227 broken options, tried with the changed rules on ARM: 208 of 219 are found. For the
+  other 11 the program from 0.12.0 gives the same answer, the changed rules lost none. Most of
+  them need an x86 processor, three are not broken in the older source that we had. The
+  projects of the last 8 could not be fetched or configured there.
 - What is left of the 84 wrong ones, 18: a part of a library that is kept without the
   rest (5), system types and functions that no name gives away (7), and single cases.
 - What is left of the wrong alarms before that: a number type that every file has to be built with
