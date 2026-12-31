@@ -1191,9 +1191,17 @@ static void test_hostile()
     b.write("empty.rsp", "");
     b.write("again.rsp", "@again.rsp @again.rsp @again.rsp @again.rsp @again.rsp @again.rsp @again.rsp @again.rsp @again.rsp @again.rsp");
 
+    b.write("out.rsp", "-MD a.x");
     // every way to say -o, and other options that write a file
     for (const char* flags : {"--output a.x", "--output=a.x", "-Wp,-w,-MD,a.x", "-Wp,-MMD,a.x", "--write-dependencies", "--write-user-dependencies", "-time=a.x",
-                              "-Xclang -dependency-dot -Xclang a.x", "-Xclang -header-include-file -Xclang a.x", "-Xclang -stats-file=a.x", "-fproc-stat-report=a.x"}) {
+                              "-Xclang -dependency-dot -Xclang a.x", "-Xclang -header-include-file -Xclang a.x", "-Xclang -stats-file=a.x", "-fproc-stat-report=a.x",
+                              "-Wp,--output,a.x", "-Wp,--output=a.x", "-Wp,--dump", "-Wp,--output-pch,a.x", "-Wp,-S", "-Wp,-dependency-dot,a.x", "-Wp,@../out.rsp", "-Xpreprocessor --output -Xpreprocessor a.x",
+                              "-Xpreprocessor -S", "-dumpbase=a.x", "-da=a.x", "-O2 -dumpdir=a.x", "-O2 -da", "-O2 -fopt-info-all=a.x", "-aux-info=a.x",
+#ifdef __clang__
+                              "-Xclang -module-dependency-dir -Xclang deps", "-Xclang -emit-obj", "-Xclang -S", "-Xclang -rewrite-objc", "-Xclang -serialize-diagnostic-file -Xclang a.x",
+                              "-mllvm -stats -mllvm -info-output-file=a.x", "-Xclang -mllvm -Xclang -stats -Xclang -mllvm -Xclang -info-output-file=a.x",
+#endif
+                              "-Xlinker -Map=a.x", "-Xarch_host -MMD"}) {
         fs::create_directories(b.dir / "build");
         b.write("build/compile_commands.json", "[{\"directory\": " + json_quote(slashes(b.dir / "build")) + ", \"file\": \"../a.c\", \"command\": " + json_quote(std::string(CXX) + " " + flags + " -c ../a.c") + "}]");
         b.write("build/a.x", "mine");
@@ -1519,6 +1527,18 @@ static void test_last_resort()
     CHECK(r.code == 1 && r.has("WITH_CACHE off")); // a build file switches it on
 }
 
+// Clang names its own macros only when it is asked, and those of the project are not among them.
+static void test_macro_file()
+{
+    Sandbox b;
+    b.write("conf.h", "#ifndef WITH_NET\n#define WITH_NET 0\n#endif\n");
+    b.write("a.c", "#if WITH_NET\nint net;\n#endif\nint y;\n");
+    one_command(b, {CXX, "-x", "c", "-imacros", "../conf.h", "-c", "../a.c"});
+    CHECK(b.run({"record", "--job", "one", "-p", "build"}).code == 0);
+    const auto r = b.run({"report", "one.rsu.json"});
+    CHECK(r.code == 1 && r.has("WITH_NET  1 branch"));
+}
+
 // A module of Clang hides the branches of its headers, and it goes into a folder that stays.
 static void test_modules()
 {
@@ -1598,6 +1618,7 @@ int main()
     test_interrupted();
     test_keeps_files();
     test_no_orders();
+    test_macro_file();
     test_modules();
     test_left_behind();
 #endif

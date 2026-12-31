@@ -302,6 +302,65 @@ static void test_leaves_nothing(const std::string& compiler)
         SetFileAttributesW((b.dir / f).c_str(), FILE_ATTRIBUTE_NORMAL);
 }
 
+// What a source file or the environment can ask for, and rarer options.
+static void test_writers()
+{
+    Sandbox b;
+    b.write("a.cpp", "#ifdef X\nint x;\n#endif\n#ifdef FROM_CL\nint c;\n#endif\n#ifdef FROM_CL_TOO\nint d;\n#endif\nint a;\n");
+    b.write("import.cpp", "#import <stdole2.tlb>\n#ifdef X\nint x;\n#endif\nint a;\n");
+    b.write("module.cpp", "module;\n#ifdef X\nint x;\n#endif\nexport module m;\nexport int a() { return 1; }\n");
+    b.write("h.h", "#ifdef X\nint x;\n#endif\nint h();\n");
+    fs::create_directories(b.dir / "build");
+    for (const char* line : {"a.cpp", "/std:c++20 /EHsc import.cpp", "/std:c++20 /interface /TP module.cpp", "/std:c++20 /internalPartition a.cpp", "/std:c++20 /exportHeader h.h", "/Fx a.cpp", "/Gm- /GL a.cpp",
+                             "/sarifOutput a.sarif a.cpp", "/Fia.i a.cpp", "/clr:pure a.cpp", "/d1reportAllClassLayout a.cpp"}) {
+        std::string name = std::string(line).substr(std::string(line).rfind(' ') + 1), rest = std::string(line).substr(0, std::string(line).size() - name.size());
+        b.write("build/compile_commands.json", "[" + command(b, "build", "../" + name, "cl /nologo /c " + rest + "../" + name) + "]");
+        b.write("one.rsu.json", "{\n\"format\":");
+        b.write("two.rsu.json", "{\n\"format\":");
+        const auto before = all_files(b.dir / "build");
+        set_environment_variable("CL", "/DFROM_CL#1 /FAs");
+        set_environment_variable("_CL_", "/DFROM_CL_TOO /Fa..\\build\\env.asm");
+        const auto r = b.run({"record", "--job", "one", "-p", "build"});
+        const auto t = b.run({"try", "one.rsu.json", "-p", "build"});
+        remove_environment_variable("CL");
+        remove_environment_variable("_CL_");
+        const auto after = all_files(b.dir / "build");
+        CHECK(after == before);
+        if (after != before || r.code > 0 || t.code > 0) {
+            std::cerr << line << ": " << r.code << " " << t.code << " " << r.text << t.text << "\n";
+            for (auto& [f, h] : after)
+                if (!before.count(f))
+                    std::cerr << "  new: " << f << "\n", fs::remove_all(f);
+        }
+        if (name == "a.cpp" && rest.empty())
+            CHECK(entered(b, "one.rsu.json", "a.cpp") == (std::set<int>{4, 7}));
+    }
+}
+
+// Links to folders lead out of the copy. Only the link goes away with it.
+static void test_links()
+{
+    Sandbox b, other;
+    b.write("a.c", "int a;\n");
+    other.write("mine/keep.txt", "keep");
+    const auto to = fs::path(other.dir / "mine").make_preferred().string();
+    for (auto& [kind, name] : {std::pair("/J", "junction"), std::pair("/D", "link")})
+        CHECK(run_process({(fs::path(std::getenv("SystemRoot")) / "System32\\cmd.exe").string(), "/c", "mklink", kind, (b.dir / name).make_preferred().string(), to}, slashes(b.dir), [](std::string_view) {}).status == 0);
+    std::string dir;
+    {
+        Mirror m(slashes(b.dir), "", true);
+        dir = m.inside(Command{slashes(b.dir), "", {"cl"}, {}, "", Style::Cl, "", false, {}}).dir;
+        CHECK(fs::exists(dir + "/junction/keep.txt") && fs::exists(dir + "/link/keep.txt"));
+        SetFileAttributesW(fs::path(dir + "/a.c").c_str(), FILE_ATTRIBUTE_READONLY);
+        // a link that a compiler or the project may have left there
+        CHECK(run_process({(fs::path(std::getenv("SystemRoot")) / "System32\\cmd.exe").string(), "/c", "mklink", "/J", fs::path(dir + "/late").make_preferred().string(), to}, slashes(b.dir), [](std::string_view) {}).status == 0);
+    }
+    CHECK(!fs::exists(dir));
+    CHECK(fs::exists(other.dir / "mine/keep.txt"));
+    for (const char* name : {"junction", "link"})
+        CHECK(RemoveDirectoryW((b.dir / name).c_str()));
+}
+
 // Without the right to make links the files are copied.
 static void test_copies()
 {
@@ -489,6 +548,8 @@ int main(int argc, char** argv)
     (void)argc, (void)argv;
     test_texts();
     test_copies();
+    test_links();
+    test_writers();
     for (const std::string compiler : {"cl", "clang-cl"}) {
         test_marks(compiler);
         test_marks(compiler, " with space");
