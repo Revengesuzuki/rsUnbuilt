@@ -418,6 +418,7 @@ static void test_hostile()
     std::string deep, many = "#if 0\n";
     for (int i = 0; i < 100; ++i)
         deep += "#ifdef D" + std::to_string(i) + "\n";
+    deep += "int x;\n";
     for (int i = 0; i < 2000; ++i)
         many += "#elif defined(M" + std::to_string(i) + ")\nint m;\n";
     for (int i = 0; i < 100; ++i)
@@ -443,12 +444,20 @@ static void test_hostile()
     CHECK(o.code == 0);
     if (o.code)
         std::cerr << o.text;
+    auto holds = [&](std::initializer_list<const char*> parts) {
+        CHECK(o.code == 1);
+        for (const char* part : parts)
+            if (!o.has(part)) {
+                std::cerr << "no \"" << part << "\" in the answer\n";
+                ++failed;
+            }
+    };
     o = b.run({"report", "one.rsu.json"});
-    CHECK(o.code == 1 && o.has("WIDE  1 branch") && o.has("MARK  1 branch") && o.has("M7  1 branch") && o.has("D0  1 branch") && !o.has("OUTSIDE"));
+    holds({"WIDE  1 branch", "MARK  1 branch", "M7  1 branch", "D0  1 branch"});
+    CHECK(!o.has("OUTSIDE"));
     o = b.run({"try", "one.rsu.json", "-p", "build", "--option", "WIDE", "--option", "MARK", "--option", "X"});
-    CHECK(o.code == 1 && o.has("wide.c:2: ") && o.has("MARK  (-DMARK, entered 1 of 1)"));
-    if (!o.has("wide.c:2: "))
-        std::cerr << o.text;
+    holds({"wide.c:2: ", "MARK  (-DMARK, entered 1 of 1)"});
+    std::cerr << o.text;
     CHECK(all_files(other.dir) == outside);
     for (const char* name : {"loop", "out"}) // the junction only
         CHECK(RemoveDirectoryW((b.dir / name).c_str()));
