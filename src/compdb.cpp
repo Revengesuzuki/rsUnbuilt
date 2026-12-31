@@ -313,6 +313,13 @@ std::vector<Command> load_commands(const std::string& path)
                 c.problem = "a response file is nested too deeply or no file";
             else
                 c.args = plain_args(args, c.dir);
+            for (size_t i = 1; i < args.size(); ++i) {
+                const std::string& a = args[i];
+                if (writes_next(a) || a == "-include" || a == "-D" || a == "-I" || a == "-isystem" || starts(a, "-X"))
+                    ++i; // the next one belongs to it
+                else if (a == "-w" || a == "-pedantic" || a == "-pedantic-errors" || (starts(a, "-W") && a.find(',') == a.npos))
+                    c.warnings.push_back(a);
+            }
             if (c.problem.empty() && c.args.empty())
                 c.problem = "the entry has no command";
             for (size_t i = 1; i + 1 < args.size(); ++i)

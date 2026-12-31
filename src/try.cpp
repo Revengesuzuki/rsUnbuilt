@@ -3,6 +3,7 @@
 #include "try.hpp"
 #include "compdb.hpp"
 #include "condition.hpp"
+#include "json.hpp"
 #include "mirror.hpp"
 #include "names.hpp"
 #include "preprocess.hpp"
@@ -38,9 +39,18 @@ struct Attempt {
     size_t entered = 0;
 };
 
+// Switches that open some branches, and those compile.
+struct Way {
+    Settings settings;
+    std::set<const Place*> places;
+    std::vector<size_t> commands; // that were looked at
+    bool changes = false;         // flags are not enough, a header has to be changed
+};
+
 struct Result {
     Attempt shown;
     size_t wanted = 0, commands = 0;
+    std::vector<Way> good;
 };
 
 using Flags = std::vector<std::string>;
@@ -114,14 +124,19 @@ void blame(const Finding& g, CompilerError& e)
 }
 
 // The compiler is stopped at the limit, and the answer is nullopt.
-std::optional<Errors> compile(const Command& c, const Flags& flags, const std::string& root, bool strict, const Limit& limit)
+// warnings: as the build has them, -Werror included.
+std::optional<Errors> compile(const Command& c, const Flags& flags, const std::string& root, bool strict, const Limit& limit, bool warnings = false)
 {
     std::vector<std::string> args = c.args;
     args.insert(args.end(), flags.begin(), flags.end());
     // gcc looks for a similar name with every error, so thousands of them take minutes
-    for (const char* a : {"-fsyntax-only", "-fdiagnostics-color=never", "-fmax-errors=100"})
+    for (const char* a : {"-fsyntax-only", "-fdiagnostics-color=never"})
         args.push_back(a);
-    args.push_back(strict ? "-Werror=implicit-function-declaration" : "-w");
+    args.push_back(warnings ? "-Wfatal-errors" : "-fmax-errors=100"); // Clang has a warning about the second one
+    if (warnings)
+        args.insert(args.end(), c.warnings.begin(), c.warnings.end());
+    if (strict || !warnings)
+        args.push_back(strict ? "-Werror=implicit-function-declaration" : "-w");
     auto place = [&](const std::string& f) {
         std::string s = real_path(c, f);
         return s.rfind(root + "/", 0) == 0 ? s.substr(root.size() + 1) : s;
@@ -239,8 +254,9 @@ public:
     // What is known about a command before anything is changed. Filled when an
     // option asks for it, most commands are never needed.
     struct Base {
-        std::once_flag compiled, copied, listed;
+        std::once_flag compiled, copied, listed, weighed;
         bool strict = false;                  // may it be compiled in the strict way
+        bool warned = false;                  // and with the warnings that the build asks for
         std::atomic<bool> copy_works = false; // in a copy of the project
         std::map<std::string, std::string> bodies; // the macros that conditions can lead to
         std::map<std::string, Site> from_project;  // where a project file sets one or takes it away
@@ -280,6 +296,13 @@ public:
                     problems[i] = print(e[0]);
             });
             return problems[i].empty();
+        }
+
+        // Does it compile with -Werror, if the build has that? For a plan.
+        void weigh_warnings(size_t i)
+        {
+            Base& b = bases[i];
+            std::call_once(b.weighed, [&] { b.warned = usable(i) && compile(commands[i], {}, root, b.strict, {}, true)->empty(); });
         }
 
         // Does the source file itself use this name, in code that is compiled?
@@ -348,23 +371,62 @@ public:
         for (size_t k = 0; k < most_others && entered_.empty() && another(); ++k)
             with_these(r);
         r.shown.entered = entered_.size();
+        r.good = std::move(good_);
         give_back();
         return r;
     }
 
+    // What some commands say when all of these macros are set, whoever asked for them.
+    // change: also in the headers that set them again.
+    struct Together {
+        std::set<const Place*> places;                        // of the finding that are open
+        std::vector<std::pair<size_t, std::string>> failures; // command and its first error
+        std::set<std::string> changes;                        // lines of headers that had to be another
+    };
+    Together together(const Settings& s, const std::vector<size_t>& which, bool change)
+    {
+        use(which);
+        Together out;
+        Seen seen;
+        std::set<std::string> where;
+        const bool copy = change && change_headers(s, where, which, seen);
+        const Flags flags = to_flags(s);
+        for (size_t k = 0; k < which.size(); ++k) {
+            if (seen.size() <= k)
+                seen.push_back(preprocess(command(which[k], copy), f_.root, f_.build, flags));
+            for (auto& p : g_.places)
+                if (seen_inside(seen[k].files, p, scan(p)))
+                    out.places.insert(&p);
+            const Base& b = f_.base(which[k]);
+            if (const auto errors = compile(command(which[k], copy), flags, f_.root, b.strict, {}, b.warned); !errors->empty())
+                out.failures.emplace_back(which[k], print(errors->front()));
+        }
+        if (copy)
+            for (auto& [at, x] : redefined_)
+                out.changes.insert((ours(at.file) ? at.file.substr(f_.root.size() + 1) : at.file) + ":" + std::to_string(at.line) + "  "
+                                   + (x.second ? "#define " + x.first + " " + std::to_string(*x.second) : "without the #define of " + x.first));
+        give_back();
+        return out;
+    }
+
 private:
-    void with_these(Result& r)
+    void use(const std::vector<size_t>& which)
     {
         read_.clear();
         bodies_.clear();
         from_project_.clear();
-        for (size_t i : chosen_) {
+        for (size_t i : which) {
             const Base& b = f_.base(i);
             read_.insert(b.read.begin(), b.read.end());
             bodies_.insert(b.bodies.begin(), b.bodies.end());
             for (auto& [n, site] : b.from_project)
                 from_project_.insert(n);
         }
+    }
+
+    void with_these(Result& r)
+    {
+        use(chosen_);
 
         shut_.clear();
         for (const Place& p : g_.places)
@@ -452,6 +514,7 @@ private:
     std::set<std::string> read_;                // project files that the commands read
     std::unique_ptr<Mirror> mirror_;
     std::set<const Place*> entered_;
+    std::vector<Way> good_;
     std::set<const Place*> settled_; // entered by an earlier attempt
     std::set<const Scan*> shut_; // with a place that these commands do not get near
     bool insist_ = false; // options around the branch are set even if they seem to be right
@@ -1144,6 +1207,8 @@ private:
         a.flags = describe(s, s, l);
         if (l.errors.empty()) {
             a.state = l.places.empty() ? State::NotEntered : State::Compiles;
+            if (!l.places.empty() && !loose_)
+                good_.push_back({s, l.places, chosen_, !l.where.empty()});
             return a;
         }
         Settings all = s;
@@ -1153,6 +1218,8 @@ private:
             a.flags = describe(s, all, l);
             if (l.errors.empty()) {
                 a.state = State::NeedsMore;
+                if (!loose_)
+                    good_.push_back({all, l.places, chosen_, !l.where.empty()});
                 return a;
             }
             if (!wish.empty()) {
@@ -2302,11 +2369,22 @@ bool parse_error(const std::string& l, CompilerError& e)
     return true;
 }
 
-int run_try(const TryOptions& o)
+namespace {
+
+struct Work {
+    Analysis r;
+    std::unique_ptr<Trier::Facts> facts;
+    std::unique_ptr<Names> names;
+    std::vector<Result> results; // one for each finding
+};
+
+// Tries the options. whole: look at every command, also at those that read no
+// such branch. False if there is nothing to go on with.
+bool try_all(const TryOptions& o, bool whole, Work& w)
 {
     Mirror::clean_up_on_signals();
     const std::string& root = o.input.root;
-    Analysis r;
+    Analysis& r = w.r;
     std::vector<Command> commands;
     fs::path db = o.build;
     if (fs::is_directory(db))
@@ -2316,7 +2394,7 @@ int run_try(const TryOptions& o)
         commands = load_commands(db.string());
     } catch (const std::exception& e) {
         std::cerr << "rsunbuilt: " << e.what() << "\n";
-        return 2;
+        return false;
     }
     for (const std::string& n : o.only)
         if (std::none_of(r.findings.begin(), r.findings.end(), [&](auto& f) { return f.first == n; }))
@@ -2325,7 +2403,7 @@ int run_try(const TryOptions& o)
         std::cerr << "INCOMPLETE, nothing was tried:\n";
         for (auto& g : r.gaps)
             std::cerr << "  " << g << "\n";
-        return 2;
+        return false;
     }
 
     // which command reads which file, and does it compile as it is
@@ -2335,7 +2413,8 @@ int run_try(const TryOptions& o)
     for (auto& [name, g] : r.findings)
         for (auto& p : g.places)
             wanted[p.file].push_back(&p);
-    Trier::Facts facts{r, root, build, std::move(commands), {}, {}, {}, {}, {}, {}, {}, {}, {}};
+    w.facts.reset(new Trier::Facts{r, root, build, std::move(commands), {}, {}, {}, {}, {}, {}, {}, {}, {}});
+    Trier::Facts& facts = *w.facts;
     const size_t n = facts.commands.size();
     facts.bases = std::make_unique<Trier::Base[]>(n);
     facts.close.resize(n);
@@ -2348,10 +2427,10 @@ int run_try(const TryOptions& o)
         Preprocessed p = preprocess(c, root, build, {}, true);
         facts.problems[i] = p.problem;
         for (auto& [f, l] : p.files)
-            if (auto w = wanted.find(f); w != wanted.end()) {
+            if (auto here = wanted.find(f); here != wanted.end()) {
                 facts.reads[i].push_back(f);
                 const Scan& s = r.project.sources.at(f);
-                for (const Place* x : w->second) {
+                for (const Place* x : here->second) {
                     auto seen = [&lines = l](const Branch& b) {
                         return std::any_of(b.own.begin(), b.own.end(), [&](int line) { return size_t(line) < lines.size() && lines[size_t(line)]; });
                     };
@@ -2368,22 +2447,28 @@ int run_try(const TryOptions& o)
             }
         if (!facts.problems[i].empty())
             facts.reads[i].clear();
-        if (!facts.reads[i].empty())
+        if (!facts.reads[i].empty() || (whole && p.problem.empty()))
             facts.learn(facts.bases[i], p);
         facts.cost[i] = p.lines;
         facts.own[i] = p.files[facts.own_file(i)];
     });
-    Names names(r);
-    std::vector<Result> results(r.findings.size());
-    auto asked = [&](size_t k) { return o.only.empty() || std::find(o.only.begin(), o.only.end(), r.findings[k].first) != o.only.end(); };
+    w.names = std::make_unique<Names>(r);
+    w.results.resize(r.findings.size());
     parallel(r.findings.size(), o.threads, [&](size_t k) {
-        if (asked(k))
-            results[k] = Trier(facts, names, r.findings[k].second).run();
+        if (o.only.empty() || std::find(o.only.begin(), o.only.end(), r.findings[k].first) != o.only.end())
+            w.results[k] = Trier(facts, *w.names, r.findings[k].second).run();
     });
+    if (whole)
+        parallel(n, o.threads, [&](size_t i) { facts.weigh_warnings(i); });
+    return true;
+}
 
+// Prints the commands that are no use, and says how many there are.
+size_t say_unusable(Trier::Facts& facts)
+{
     facts.mirrors.clear(); // whoever reads the output may stop early, and that ends this program
     size_t bad = 0;
-    for (size_t i = 0; i < n; ++i)
+    for (size_t i = 0; i < facts.commands.size(); ++i)
         if (!facts.problems[i].empty()) {
             if (bad++ == 0)
                 std::cerr << "INCOMPLETE, some files do not compile before any option is changed.\n"
@@ -2391,6 +2476,20 @@ int run_try(const TryOptions& o)
             if (bad <= 5)
                 std::cerr << "  " << facts.commands[i].file << ": " << facts.problems[i] << "\n";
         }
+    return bad;
+}
+
+} // namespace
+
+int run_try(const TryOptions& o)
+{
+    Work w;
+    if (!try_all(o, false, w))
+        return 2;
+    const Analysis& r = w.r;
+    const std::vector<Result>& results = w.results;
+    auto asked = [&](size_t k) { return o.only.empty() || std::find(o.only.begin(), o.only.end(), r.findings[k].first) != o.only.end(); };
+    const size_t bad = say_unusable(*w.facts);
 
     size_t count[states] = {};
     for (auto& x : results)
@@ -2436,4 +2535,265 @@ int run_try(const TryOptions& o)
     const size_t broken = count[size_t(State::Broken)] + count[size_t(State::Unnamed)];
     std::cout << plural(broken, "option does", "options do") << " not compile when switched on alone\n";
     return broken ? 1 : 0;
+}
+
+namespace {
+
+struct Job {
+    Settings settings;
+    std::vector<const Way*> ways;
+    bool change = false;           // is anything but flags allowed
+    std::set<const Place*> places; // that no job before opens
+    std::set<std::string> changes;
+};
+
+// Puts the ways into as few sets as it finds. All ways of a set are open at the
+// same time, and every command of the build compiles with it.
+class Planner {
+public:
+    Planner(Work& w, unsigned threads) : w_(w), threads_(threads)
+    {
+        for (auto& [name, g] : w.r.findings)
+            for (auto& p : g.places) {
+                all_.places.push_back(p);
+                index_[&p] = all_.places.size() - 1;
+            }
+    }
+
+    std::vector<Job> jobs;
+    std::map<const Way*, std::string> alone; // does not go with this build at all, and why
+
+    void run()
+    {
+        std::vector<const Way*> left;
+        for (auto& x : w_.results)
+            for (auto& way : x.good)
+                left.push_back(&way);
+        std::stable_sort(left.begin(), left.end(), [](auto* a, auto* b) { return a->places.size() > b->places.size(); });
+        std::set<const Place*> open;
+        while (!left.empty()) {
+            // a job that needs nothing but flags is easier to add
+            std::vector<const Way*> now;
+            std::copy_if(left.begin(), left.end(), std::back_inserter(now), [](auto* x) { return !x->changes; });
+            Job job = grow(now.empty() ? left : now, now.empty());
+            if (job.ways.empty()) { // all of them stand in alone
+                std::erase_if(left, [&](const Way* x) { return alone.count(x) != 0; });
+                continue;
+            }
+            Trier::Together all = ask(job.settings, commands(), job.change);
+            if (!all.failures.empty()) { // these are asked every time from now on
+                const size_t before = witnesses_.size();
+                for (size_t k = 0; k < all.failures.size() && k < 16; ++k)
+                    witnesses_.insert(all.failures[k].first);
+                if (witnesses_.size() == before) // asked before, and it had nothing to say then
+                    alone[job.ways.back()] = all.failures[0].second;
+                continue;
+            }
+            for (const Place* p : all.places)
+                if (open.insert(p).second)
+                    job.places.insert(p);
+            job.changes = std::move(all.changes);
+            for (auto* x : job.ways) // or the same job would come again
+                for (const Place* p : x->places)
+                    if (!open.count(at(p)))
+                        alone[x] = p->file + ":" + std::to_string(p->line) + ": closed when all files are looked at";
+            std::erase_if(left, [&](const Way* x) {
+                return alone.count(x) || std::all_of(x->places.begin(), x->places.end(), [&](const Place* p) { return open.count(at(p)) != 0; });
+            });
+            if (!job.places.empty())
+                jobs.push_back(std::move(job));
+        }
+    }
+
+    const Place* at(const Place* of_finding) const { return &all_.places[index_.at(of_finding)]; }
+
+private:
+    Work& w_;
+    unsigned threads_;
+    Finding all_; // every place, so that one compiler call can answer for all
+    std::map<const Place*, size_t> index_;
+    std::set<size_t> witnesses_;
+
+    std::vector<size_t> commands() const
+    {
+        std::vector<size_t> out(w_.facts->commands.size());
+        for (size_t i = 0; i < out.size(); ++i)
+            out[i] = i;
+        return out;
+    }
+
+    static bool join_settings(Settings& to, const Settings& more)
+    {
+        for (auto& [n, v] : more)
+            if (const auto x = to.find(n); x != to.end() && x->second != v)
+                return false;
+        to.insert(more.begin(), more.end());
+        return true;
+    }
+
+    Trier::Together ask(const Settings& s, const std::vector<size_t>& which, bool change) const
+    {
+        constexpr size_t portion = 8;
+        std::vector<Trier::Together> parts((which.size() + portion - 1) / portion);
+        parallel(parts.size(), threads_, [&](size_t k) {
+            const auto b = which.begin() + long(k * portion);
+            parts[k] = Trier(*w_.facts, *w_.names, all_).together(s, {b, b + long(std::min(portion, which.size() - k * portion))}, change);
+        });
+        Trier::Together out;
+        for (auto& p : parts) {
+            out.places.insert(p.places.begin(), p.places.end());
+            out.failures.insert(out.failures.end(), p.failures.begin(), p.failures.end());
+            out.changes.insert(p.changes.begin(), p.changes.end());
+        }
+        return out;
+    }
+
+    // Do these go with what the job has? The answer is the reason why not.
+    std::string fits(const Job& job, const std::vector<const Way*>& more) const
+    {
+        Settings s = job.settings;
+        std::set<size_t> which = witnesses_;
+        for (auto* x : more) {
+            join_settings(s, x->settings);
+            which.insert(x->commands.begin(), x->commands.end());
+        }
+        const Trier::Together t = ask(s, {which.begin(), which.end()}, job.change);
+        if (!t.failures.empty())
+            return t.failures[0].second;
+        for (auto* list : {&more, &job.ways})
+            for (auto* x : *list)
+                if (std::all_of(x->commands.begin(), x->commands.end(), [&](size_t i) { return which.count(i) != 0; }))
+                    for (const Place* p : x->places)
+                        if (!t.places.count(at(p)))
+                            return p->file + ":" + std::to_string(p->line) + ": closed when all files are looked at";
+        return {};
+    }
+
+    void add(Job& job, std::vector<const Way*> more)
+    {
+        Settings s = job.settings;
+        std::erase_if(more, [&](const Way* x) { return !join_settings(s, x->settings); });
+        if (more.empty())
+            return;
+        const std::string why = fits(job, more);
+        if (why.empty()) {
+            job.settings = std::move(s);
+            job.ways.insert(job.ways.end(), more.begin(), more.end());
+        } else if (more.size() > 1) {
+            const auto half = more.begin() + long(more.size() / 2);
+            add(job, {more.begin(), half});
+            add(job, {half, more.end()});
+        } else if (job.ways.empty()) {
+            alone[more[0]] = why;
+        }
+    }
+
+    Job grow(std::vector<const Way*> from, bool change)
+    {
+        std::erase_if(from, [&](const Way* x) { return alone.count(x) != 0; });
+        Job job;
+        job.change = change;
+        add(job, from);
+        return job;
+    }
+};
+
+} // namespace
+
+int run_plan(const TryOptions& o)
+{
+    if (!o.json.empty() && !may_replace(o.json, "{\n\"format\":")) {
+        std::cerr << "rsunbuilt: " << o.json << " is there and not from rsunbuilt, it was left as it is\n";
+        return 2;
+    }
+    Work w;
+    if (!try_all(o, true, w))
+        return 2;
+    Planner planner(w, o.threads);
+    const bool usable = std::all_of(w.facts->problems.begin(), w.facts->problems.end(), [](auto& p) { return p.empty(); });
+    if (usable)
+        planner.run();
+    if (const size_t bad = say_unusable(*w.facts)) {
+        std::cout << "INCOMPLETE: " << plural(bad, "command") << " could not be used, there is no plan\n";
+        return 2;
+    }
+
+    const Analysis& r = w.r;
+    std::set<const Place*> open;
+    std::ostringstream json;
+    json << "{\n\"format\": 1,\n\"jobs\": [";
+    size_t branches = 0;
+    for (auto& [name, g] : r.findings)
+        branches += g.places.size();
+    for (size_t k = 0; k < planner.jobs.size(); ++k) {
+        const Job& job = planner.jobs[k];
+        std::vector<std::string> names;
+        for (auto& [name, g] : r.findings)
+            if (std::any_of(g.places.begin(), g.places.end(), [&](const Place& p) { return job.places.count(planner.at(&p)) != 0; }))
+                names.push_back(name);
+        open.insert(job.places.begin(), job.places.end());
+        const std::string title = "extra-" + std::to_string(k + 1), flags = join(to_flags(job.settings));
+        std::cout << title << "  " << plural(names.size(), "option") << ", " << plural(job.places.size(), "branch", "branches") << "\n  flags: " << flags << "\n";
+        for (auto& c : job.changes)
+            std::cout << "  change " << c << "\n";
+        std::cout << "  opens:";
+        for (auto& n : names)
+            std::cout << " " << n << (&n == &names.back() ? "\n" : ",");
+        json << (k ? "," : "") << "\n{\"name\": " << json_quote(title) << ", \"flags\": " << json_quote(flags) << ", \"branches\": " << job.places.size() << ", \"changes\": [";
+        for (auto& c : job.changes)
+            json << (&c == &*job.changes.begin() ? "" : ", ") << json_quote(c);
+        json << "], \"options\": [";
+        for (auto& n : names)
+            json << (&n == &names[0] ? "" : ", ") << json_quote(n);
+        json << "]}";
+    }
+    json << "],\n\"left\": [";
+
+    size_t left = 0;
+    for (size_t k = 0; k < r.findings.size(); ++k) {
+        const auto& [name, g] = r.findings[k];
+        const size_t closed = size_t(std::count_if(g.places.begin(), g.places.end(), [&](const Place& p) { return !open.count(planner.at(&p)); }));
+        if (!closed || (!o.only.empty() && std::find(o.only.begin(), o.only.end(), name) == o.only.end()))
+            continue;
+        std::string why;
+        const Result& x = w.results[k];
+        for (auto& way : x.good)
+            if (const auto a = planner.alone.find(&way); a != planner.alone.end())
+                why = "breaks the build: " + a->second;
+        if (why.empty() && !x.commands)
+            why = "this build does not compile the files";
+        if (why.empty())
+            switch (x.shown.state) {
+            case State::Broken:
+            case State::Unnamed: why = "does not compile"; break;
+            case State::Refused: why = "asks for something else"; break;
+            case State::Foreign: why = "for another platform, a compiler or a library"; break;
+            case State::Elsewhere: why = "errors in other code"; break;
+            default: why = "no switch was found"; break;
+            }
+        if (!x.good.empty() && closed < g.places.size())
+            why = std::to_string(closed) + " of " + plural(g.places.size(), "branch", "branches") + " stay closed, " + why;
+        if (left == 0)
+            std::cout << "in none of them, see rsunbuilt try:\n";
+        std::cout << "  " << name << "  " << why << "\n";
+        json << (left ? "," : "") << "\n{\"option\": " << json_quote(name) << ", \"why\": " << json_quote(why) << "}";
+        ++left;
+    }
+    json << "]\n}\n";
+    if (!planner.jobs.empty() || left)
+        std::cout << "\n";
+    if (planner.jobs.empty())
+        std::cout << (left ? "no job would build more\n" : "no job is missing\n");
+    else
+        std::cout << plural(planner.jobs.size(), "more job") << " would build " << open.size() << " of " << plural(branches, "branch", "branches") << " that no job builds\n";
+    if (!o.json.empty()) {
+        std::ofstream f(o.json, std::ios::binary);
+        f << json.str();
+        f.close();
+        if (!f) {
+            std::cerr << "rsunbuilt: cannot write " << o.json << "\n";
+            return 2;
+        }
+    }
+    return planner.jobs.empty() && !left ? 0 : 1;
 }

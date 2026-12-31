@@ -7,11 +7,16 @@ struct TryOptions {
     AnalysisInput input;
     std::string build = "build"; // folder or file
     std::vector<std::string> only; // option names, empty for all
+    std::string json; // for the plan
     unsigned threads = 0;
 };
 
 // Switches never-built options on, one at a time, and compiles the files that test them.
 int run_try(const TryOptions& o);
+
+// Finds a few sets of switches with which more jobs would build what no job
+// builds. Each set is compiled with every command first.
+int run_plan(const TryOptions& o);
 
 // One "file:line:column: error: text" line, or false.
 struct CompilerError {

@@ -9,6 +9,7 @@ struct Command {
     std::string dir;
     std::string file;
     std::vector<std::string> args; // no output file, no warnings, no -c
+    std::vector<std::string> warnings; // -Wall, -Werror and so on, only a plan needs them
     std::string problem;           // why it cannot be run, empty if it can
     bool skip = false;             // not C or C++, nothing to record
     std::vector<std::pair<std::string, std::string>> copied; // original folder and its copy, when run in one

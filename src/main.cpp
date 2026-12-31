@@ -20,6 +20,8 @@ const char* const usage = R"(usage:
                    [--json FILE] [--all] [--github]
   rsunbuilt try RECORD... [-p BUILD] [--option NAME]... [--root DIR]
                    [--expect N|NAME,NAME] [--allow FILE] [-j N]
+  rsunbuilt plan RECORD... [-p BUILD] [--option NAME]... [--root DIR]
+                   [--expect N|NAME,NAME] [--allow FILE] [--json FILE] [-j N]
   rsunbuilt --version
 
 record  asks the compiler of this CI job which #if branches it enters.
@@ -29,8 +31,11 @@ report  lists the options whose code no recorded job entered.
 try     switches each of those options on, one at a time, and compiles. Shows
         the errors inside the branches that no job entered. Never writes into
         the project, but may make a copy of it in the temporary folder.
+plan    finds a few more jobs that would build those options, with the compiler
+        flags for each. Every file is compiled with them before they are named.
+        Writes no more than try does.
 
-exit code: 0 nothing found, 1 an option is never built (report) or broken (try),
+exit code: 0 nothing found, 1 an option is never built (report, plan) or broken (try),
            2 incomplete or wrong use
 )";
 
@@ -82,7 +87,7 @@ int run(int argc, char** argv)
             throw UsageError{"the job name has a '/', give a file with -o"};
         return run_record(o);
     }
-    if (a[0] == "report" || a[0] == "try") {
+    if (a[0] == "report" || a[0] == "try" || a[0] == "plan") {
         const bool report = a[0] == "report";
         ReportOptions o;
         TryOptions t;
@@ -98,7 +103,7 @@ int run(int argc, char** argv)
             }
             else if (report && a[i] == "--baseline") o.baseline = value();
             else if (report && a[i] == "--write-baseline") o.write_baseline = value();
-            else if (report && a[i] == "--json") o.json = value();
+            else if (a[0] != "try" && a[i] == "--json") o.json = t.json = value();
             else if (report && a[i] == "--all") o.all = true;
             else if (report && a[i] == "--github") o.github = true;
             else if (!report && a[i] == "-p") t.build = value();
@@ -116,7 +121,7 @@ int run(int argc, char** argv)
         if (ec)
             throw UsageError{"no such folder: " + root};
         t.input = o.input;
-        return report ? run_report(o) : run_try(t);
+        return report ? run_report(o) : a[0] == "try" ? run_try(t) : run_plan(t);
     }
     throw UsageError{"unknown command " + a[0]};
 }
