@@ -113,8 +113,13 @@ If the code does not compile, `try` looks for the reason before it blames you:
 The exit code is 1 for the first two and 2 when the project did not compile
 before anything was changed.
 
-How often is it wrong? We ran it on 136 C and C++ projects that we had not looked at
-while writing the rules, in seven groups, and read every alarm. The rules were
+`record` and `try` start the programs that `compile_commands.json` names. Use them on a
+project that you would also build. Options that make a compiler write a file are left out,
+except for the module cache of Clang, which gets new files in the folder that your build
+chose for it.
+
+How often is it wrong? We ran it on 151 C and C++ projects that we had not looked at
+while writing the rules, in eight groups, and read every alarm. The rules were
 changed after each group.
 
 | Projects | Never-built options | Alarms | Real | Wrong | Not decided |
@@ -126,21 +131,24 @@ changed after each group.
 | 16 | 804 | 57 | 30 | 26 | 1 |
 | 15 | 722 | 45 | 35 | 8 | 2 |
 | 15 | 420 | 22 | 19 | 3 | |
+| 15 | 940 | 26 | 13 | 13 | |
 
 Two projects alone gave 89 of the wrong ones. In both a script writes names or headers
 during the build. In the sixth group five of the eight wrong ones came from one project,
 where the option is a second way to do something and a line in the source or the
 configure script had picked the first. `try` finds that line since 0.11.0 and says
-`with -UNAME`. In the last group 17 of the 22 alarms came from one project, which holds 253
-of the 420 options. Version 0.12.0 leaves one of the three wrong ones there and finds three
-more real ones.
+`with -UNAME`. In the seventh group 17 of the 22 alarms came from one project, which holds 253
+of the 420 options. In the last group half of the alarms were wrong: four names that a script
+writes, three fallbacks that a user cannot switch on, three switches for graphics cards or old
+systems, two blocks that say themselves that they are dead, and one switch for a script. The
+rules were changed again after that, and two of the 13 are left.
 
 The real ones use something
 that the project has renamed, removed or never included, or hold a plain typing
 mistake. Your project may well hold a pattern that we have not met yet.
 
-GCC and Clang mostly agree. In 70 of these projects 2,482 options ended under the same
-heading with both and 50 under another one, most of those in one library.
+GCC and Clang mostly agree. In 84 of these projects 3,137 options ended under the same
+heading with both and 59 under another one, half of those in one library.
 
 `action.yml` wraps all three commands and moves the records between jobs. On
 64-bit Intel Linux it downloads the program from the release and checks its

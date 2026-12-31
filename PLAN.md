@@ -30,8 +30,8 @@ Code 2 wins over code 1. A missing job may be the one that builds the option.
 | Until | Work |
 |-------|------|
 | 10 January 2027 | first version: `record`, `report`, allow list, GitHub Action, GCC and Clang |
-| 20 January 2027 | `try`: switch a never-built option on and show the errors inside its own branches; false alarms measured on at least 10 projects |
-| 23 January 2027 | last release; from 21 January only checks and bug fixes |
+| 1 January 2027 | `try`: switch a never-built option on and show the errors inside its own branches; false alarms measured on at least 10 projects |
+| 5 January 2027 | last release, 3.0.0; from 2 January only checks and bug fixes |
 
 If another tool ships compiler-backed recording and merging before 10 January,
 `try` moves to the front.

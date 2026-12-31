@@ -9,6 +9,7 @@
   compiler and follows its line markers, `src/classify.*` decides what is an
   option, `src/analyse.*` puts records together. `record`, `report` and `try`
   are thin layers above them.
+- `tests/hostile.py` gives the program broken and hostile input, by hand before a release.
 - `tests/tests.cpp` runs the program in throwaway folders. `tests/demo` is for
   the exit code job in CI.
 
@@ -199,6 +200,17 @@ again.
 - With Clang 18, 415 of the 420 options under the same heading and 5 under another one. In
   three GCC 13 only warns where Clang stops. In two the name is missing in the argument of a macro
   that the option defines: GCC names the line of the macro, Clang the line of the argument.
+- 0.12.0 on 15 more, the last line of the table, this time on 64-bit ARM Linux. The rules that
+  were new in 0.12.0 (`handed_over`, `replaces`, `version_name`, a definition with the name of a
+  macro) changed the heading of none of the 940 options: a program without them gives the same.
+- The 13 wrong ones there: names that a script lists in a header (4, `bare_list` in `names.cpp`),
+  `#ifndef X` with `#define X` at its end when lines above it set X for some platforms (3, `judge`
+  in `classify.cpp`), an include guard that `try` had switched off to get into code for graphics
+  cards (2, `guards` in `names.cpp`), `NOT_YET` and its like (2, `means_never`). A terminal
+  interface from before POSIX and a switch that a script gives to the preprocessor alone are
+  still wrong.
+- With Clang 18, 655 options of 14 of these projects under the same heading and 9 under another
+  one. One more had been a message of Clang that `missing_names` did not know.
 - What is left of the 84 wrong ones, 18: a part of a library that is kept without the
   rest (5), system types and functions that no name gives away (7), and single cases.
 - What is left of the wrong alarms before that: a number type that every file has to be built with
@@ -220,6 +232,29 @@ again.
   are answered once, and a candidate is stopped when the errors that it should
   take away come back. The search for a second option is a third of the compiler
   time now. The rest is one compile for each file that holds the option.
+
+## The check of 31 December 2026
+
+All of `src`, `action.yml` and the workflows were read from start to end, and
+`tests/hostile.py` was run with GCC 13 and Clang 18. What it found is corrected, each with
+a test in `test_hostile` or `test_links` that failed before:
+
+- `--output FILE` is another way to say `-o`. `record` left it in, so the compiler
+  wrote the preprocessed text over the object file. `-Wp,-w,-MD,FILE`, `-time=FILE`,
+  `--write-dependencies` and a few of Clang's options wrote their file too.
+- An `#if` with 20,000 parts ended the program with a stack overflow, and so did a long row
+  of minus signs. Past 2,000 parts a condition counts as unknown now.
+- An `#elif` chain with 3,000 arms took more than two minutes.
+- Response files that name each other filled the memory.
+- An error in one thread, or no more threads to be had, ended the program with a signal.
+- A record may only name files inside the project. Before, `report` read whatever
+  a damaged record named, but never wrote there.
+- `Mirror::redefine` followed a linked folder out of the copy. We found no way to get there
+  from the command line. It refuses now. A link to a folder of the project leads to the copy
+  of that folder, which `try` needs to change a header behind it.
+
+What is left: a response file that is a pipe which nobody fills makes the compiler wait, and
+`rsunbuilt` waits with it. Clang's module cache gets new files.
 
 ## Things that surprised us
 
@@ -302,7 +337,9 @@ again.
 3. `#if !IS_ON()`, where the source defines `IS_ON()` as 0 or 1 in two arms: `try`
    does not look for the way to the other definition. None of 69 new projects
    has it, so there is no rule for it.
-4. From 21 January only checks and bug fixes. Last release 23 January 2027.
+4. The last release is 3.0.0, on 5 January 2027 at the latest. Before it come two full
+   checks in a row that find nothing: read everything, run the tests and `tests/hostile.py`.
+   The check of 31 December found mistakes, so it does not count.
 
 ## Making a release
 
