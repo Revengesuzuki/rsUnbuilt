@@ -156,7 +156,8 @@ static void test_try(const std::string& compiler)
                    "#ifdef WITH_SECOND\nint second(struct extra* e) { return e->size + extra_size(e); }\n#endif\n"
                    "#ifdef WITH_FINE\nint fine(void) { return 1; }\n#endif\n"
                    "#ifdef WITH_GCC\nint gcc(int x) { return __builtin_popcount(x); }\n#endif\n"
-                   "#ifdef SPEED\nint fast(struct packet* p) { return p->speed; }\n#endif\n");
+                   "#ifdef SPEED\nint fast(struct packet* p) { return p->speed; }\n#endif\n"
+                   "#ifdef WITH_LENGTH\nint length(int n) { char a[n]; a[0] = 1; return a[0]; }\n#endif\n");
     b.write("b.cpp", "namespace shop {\nstruct Item { int price; };\nint sell(Item);\n}\n"
                      "#ifdef WITH_SPACE\nint space() { return shop::buy(shop::Item()); }\n#endif\n"
                      "#ifdef WITH_METHOD\nint method(shop::Item i) { return i.cost(); }\n#endif\n"
@@ -195,7 +196,8 @@ static void test_try(const std::string& compiler)
     expect("WITH_METHOD", "DOES NOT COMPILE, errors");
     expect("WITH_CLASS", "DOES NOT COMPILE");
     if (style_of(compiler) == Style::Cl)
-        expect("WITH_GCC", "written for another");
+        for (const char* option : {"WITH_GCC", "WITH_LENGTH"})
+            expect(option, "written for another");
     CHECK(o.has("in a copy of config.h:2"));
     CHECK(o.has("a.c:5: "));
     std::string text;
