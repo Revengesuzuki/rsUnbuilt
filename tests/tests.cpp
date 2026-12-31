@@ -21,6 +21,14 @@
 #include <unistd.h>
 #endif
 
+static void record_one(const Sandbox& b)
+{
+    const auto o = b.run({"record", "-p", "one", "--job", "one"});
+    CHECK(o.code == 0);
+    if (o.code)
+        std::cerr << o.text;
+}
+
 static void test_json()
 {
     Json j = Json::parse(R"({"a": [1, -2.5, true, null], "b": "x\"\\\u00e7\ud83d\ude00"})");
@@ -388,7 +396,7 @@ static void test_indented()
                      "#if __cplusplus\n#define E 1\n#endif\nint a;\n");
     b.database("one", {"a.cpp"}, "");
     b.database("two", {"a.cpp"}, "-DC");
-    CHECK(b.run({"record", "-p", "one", "--job", "one"}).code == 0);
+    record_one(b);
     auto o = b.run({"report", "one.rsu.json", "--all"});
     CHECK(o.code == 1 && o.has("a.cpp:18  #ifdef C") && !o.has("__cplusplus"));
     CHECK(b.run({"record", "-p", "two", "--job", "two"}).code == 0);
@@ -409,7 +417,7 @@ static void test_counter()
                      "#ifndef PLAIN\nNOTHING(4)\n#else\nint plain;\n#endif\n");
     b.database("one", {"a.cpp"}, "");
     b.database("two", {"a.cpp"}, "-DPLAIN");
-    CHECK(b.run({"record", "-p", "one", "--job", "one"}).code == 0);
+    record_one(b);
     auto o = b.run({"report", "one.rsu.json", "--all"});
     CHECK(o.code == 1 && o.has("3 options never built"));
     CHECK(o.has("a.cpp:14  #ifdef QUIET") && o.has("a.cpp:17  #ifdef LOUD") && o.has("a.cpp:27  #else"));
@@ -458,7 +466,7 @@ static void test_either()
                      "#define ON_VMS 0\n#define ON_ELF 1\n#if ON_VMS && defined(FOR_VMS)\nint vm;\n#endif\n#if ON_ELF\nint el;\n#endif\n#if ON_ELF && defined(FOR_ELF)\nint fe;\n#endif\n"
                      "#if defined(_WIN32) || defined(BUILT_HERE)\nint x;\n#endif\n#ifdef BUILT_HERE\nint y;\n#endif\n"); // 35, 38
     b.database("one", {"a.cpp"}, "-DWITH_THREADS -DNEVER_OFFERED -DHAVE_FAST=1 '-DAT_LEAST(x)=(x<3)'");
-    CHECK(b.run({"record", "-p", "one", "--job", "one"}).code == 0);
+    record_one(b);
     auto o = b.run({"report", "one.rsu.json"});
     CHECK(o.code == 1);
     for (const char* x : {"USE_WIDE  1 branch", "TRACE_LEVEL  1 branch", "WITH_PIPES  1 branch", "QUIET  1 branch", "NEWEST  1 branch", "WITH_FAST  1 branch", "FOR_ELF  1 branch", "WITH_THREADS off  1 branch", "BUILT_HERE  2 branches"})
@@ -486,7 +494,7 @@ static void test_unclear()
                      "#if defined(AT_LEAST) && AT_LEAST(0) && defined(ASKED_FIRST)\nint af;\n#endif\n"
                      "#define IS_ON(x) x\n#ifndef MY_TRACE\n#define MY_TRACE 0\n#endif\n#if IS_ON(MY_TRACE)\nint mt;\n#endif\n#if IS_ON(NOBODY_SAID)\nint nb;\n#endif\n");
     b.database("one", {"a.cpp"}, "'-DAT_LEAST(x)=(x<3)'");
-    CHECK(b.run({"record", "-p", "one", "--job", "one"}).code == 0);
+    record_one(b);
     auto o = b.run({"report", "one.rsu.json"});
     for (const char* x : {"KNOWN", "STILL_OLD", "EITHER_WAY", "ZERO_IN_IT", "ASKED_FIRST", "MY_TRACE"})
         CHECK(o.has(std::string(x) + "  1 branch"));
@@ -499,7 +507,7 @@ static void test_baseline()
     Sandbox b;
     b.write("a.cpp", "#ifdef OLD_ONE\nint a;\n#endif\n#ifdef OLD_TWO\nint b;\n#endif\n");
     b.database("one", {"a.cpp"}, "");
-    CHECK(b.run({"record", "-p", "one", "--job", "one"}).code == 0);
+    record_one(b);
     CHECK(b.run({"report", "one.rsu.json", "--expect", "2", "--write-baseline", ".rsunbuilt-baseline"}).code == 2);
     CHECK(!fs::exists(b.dir / ".rsunbuilt-baseline")); // not from half the jobs
     CHECK(b.run({"report", "one.rsu.json", "--write-baseline", ".rsunbuilt-baseline"}).code == 0);
@@ -507,7 +515,7 @@ static void test_baseline()
     CHECK(o.code == 0 && o.has("still never built: 2") && o.has("no new never-built option"));
 
     b.write("a.cpp", "#ifdef OLD_ONE\nint a;\n#endif\n#ifdef FRESH\nint c;\n#endif\n");
-    CHECK(b.run({"record", "-p", "one", "--job", "one"}).code == 0);
+    record_one(b);
     o = b.run({"report", "one.rsu.json"});
     CHECK(o.code == 1);
     CHECK(o.has("FRESH  1 branch") && !o.has("OLD_ONE  1 branch"));
@@ -605,7 +613,7 @@ static void test_arithmetic()
                      "#define BUILT_BY_CUDA 4\n#define BUILT_BY_GCC 2\n#ifdef HIDE_COMPILER\n#define BUILT_BY 0\n#elif defined(__CUDACC__)\n#define BUILT_BY BUILT_BY_CUDA\n#else\n#define BUILT_BY BUILT_BY_GCC\n#endif\n"
                      "#if BUILT_BY & BUILT_BY_CUDA\n#ifdef ON_THE_CARD\nint v;\n#endif\n#endif\n");
     b.database("one", {"a.cpp"}, "");
-    CHECK(b.run({"record", "-p", "one", "--job", "one"}).code == 0);
+    record_one(b);
     auto o = b.run({"try", "one.rsu.json", "-p", "one"});
     CHECK(o.code == 1 && o.has("SIZE  (-DSIZE=1001, entered 1 of 1)") && o.has("a.cpp:11: ") && o.has("DIGITS  (-DDIGITS=8, entered 1 of 1)"));
     CHECK(o.has("1 option does not compile") && o.has("leads into the branch: 1\n  ON_THE_CARD"));
@@ -630,7 +638,7 @@ static void test_right_command()
         all += (all.empty() ? "[" : ",") + std::string("{\"directory\": \"..\", \"file\": \"") + f + ".cpp\", \"command\": \"" CXX " -c " + (*f == 'd' ? "-D__one_float__ " : *f == 'c' ? "-DUSE_BLAS " : "") + f + ".cpp\"}";
     }
     b.write("one/compile_commands.json", all + "]");
-    CHECK(b.run({"record", "-p", "one", "--job", "one"}).code == 0);
+    record_one(b);
     auto o = b.run({"try", "one.rsu.json", "-p", "one"});
     CHECK(o.code == 0 && o.has("compiles: 2") && o.has("FORTRAN_WAY  (-DFORTRAN_WAY, entered 1 of 1)") && o.has("BLAS_WAY  (-DBLAS_WAY -DUSE_BLAS, entered 1 of 1)"));
 }
@@ -667,7 +675,7 @@ static void test_try_harder()
                    "int main(void) { return 0; }\n");
     const std::string cc = std::string(CXX).find("clang") != std::string::npos ? "clang" : "gcc";
     b.database("one", {"a.c"}, "-std=c99", cc);
-    CHECK(b.run({"record", "-p", "one", "--job", "one"}).code == 0);
+    record_one(b);
     auto o = b.run({"try", "one.rsu.json", "-p", "one"});
     CHECK(o.code == 1);
     CHECK(o.has("  WITH_WALK  (-DWITH_WALK with -DWITH_TREE, entered 1 of 1)"));
@@ -729,7 +737,7 @@ static void test_not_ours()
                      "#if !defined(ENDIAN_BIG) && !defined(ENDIAN_LITTLE)\n#define ENDIAN_LITTLE 1\n#endif\n"
                      "#ifdef ENDIAN_LITTLE\nint little;\n#else\nint big;\n#endif\n");
     b.database("one", {"a.cpp", "b.cpp"}, "-DENDIAN_LITTLE=1 -DTEST_AND_SET -fno-exceptions");
-    CHECK(b.run({"record", "-p", "one", "--job", "one"}).code == 0);
+    record_one(b);
     auto o = b.run({"try", "one.rsu.json", "-p", "one"});
     CHECK(o.code == 0);
     CHECK(o.has("UDF_FUNC is set by the configure script"));
@@ -829,7 +837,7 @@ static void test_not_the_option()
         b.write(f, "#define API extern\n#include \"api.h\"\n");
     b.write("open.cpp", "#include \"api.h\"\n#include \"plus.h\"\nint more,\n    and_more,\n    a_lot;\n");
     b.database("one", {"wrap.cpp", "old.cpp", "tiny.cpp", "one.cpp", "two.cpp", "three.cpp", "four.cpp", "open.cpp", "hash.cpp", "hash2.cpp", "facts.cpp", "gnu2.cpp", "deep.cpp", "wide.cpp", "asm.cpp", "asm2.cpp", "crypt.cpp", "opcodes.cpp", "texts.cpp", "print.cpp", "ban.cpp", "engine.cpp"}, "-DWITH_SSL -DFRAMEWORK -DUSE_PLUS -fno-exceptions -fno-rtti -Ithird_party/libtiny/include");
-    CHECK(b.run({"record", "-p", "one", "--job", "one"}).code == 0);
+    record_one(b);
     auto o = b.run({"try", "one.rsu.json", "-p", "one"});
     CHECK(o.code == 1 && o.has("9 options do not compile"));
     auto under = [&](const char* title, const char* option) {
@@ -978,7 +986,7 @@ static void test_closed()
                      "#if DUO\nint p;\n#elif DUO && TRIO\nint q;\n#elif defined(TRIO)\nint r;\n#endif\n"
                      "#ifdef LIB_SVE_WIDTH\nint s = svcntw();\n#endif\n#ifdef LIB_ZEPHYR_PORT\nint t;\n#endif\n#ifdef NOT_NEEDED\nint u;\n#endif\n");
     b.database("one", {"a.cpp"}, "");
-    CHECK(b.run({"record", "-p", "one", "--job", "one"}).code == 0);
+    record_one(b);
     auto o = b.run({"report", "one.rsu.json", "--all"});
     CHECK(!o.has("BOARD  1 branch") && o.has("a.cpp:6 "));
     CHECK(o.has("SMALL  1 branch") && o.has("SLOW  1 branch"));
@@ -1011,7 +1019,7 @@ static void test_try()
                      "#ifdef RENAME\n#define value other\n#endif\nint value = 1;\nint e = ::value + 0;\n"
                      "#ifdef FAR\n#define FAR_TYPE nothing\n#else\n#define FAR_TYPE int\n#endif\nFAR_TYPE f;\n");
     b.database("one", {"a.cpp"}, "");
-    CHECK(b.run({"record", "-p", "one", "--job", "one"}).code == 0);
+    record_one(b);
     auto o = b.run({"try", "one.rsu.json", "-p", "one"});
     CHECK(o.code == 1);
     CHECK(o.has("BAD  (-DBAD, entered 1 of 1)\n    a.cpp:3: "));
@@ -1039,7 +1047,7 @@ static void test_line_directive()
     Sandbox b;
     b.write("p.cpp", "int a;\n#line 1 \"p.y\"\nint b;\n#ifdef TRACE\nint c;\n#endif\n");
     b.database("one", {"p.cpp"}, "");
-    CHECK(b.run({"record", "-p", "one", "--job", "one"}).code == 0);
+    record_one(b);
     auto o = b.run({"report", "one.rsu.json"});
     CHECK(o.code == 0);
     CHECK(o.has("NOT CHECKED: 1 branch after a #line directive"));
@@ -1076,7 +1084,7 @@ static void test_other_choice()
     b.write("twice.cpp", "#define ANY_CPU 1\nstruct twice { int a; };\n#ifdef ANY_CPU\nstruct other { int a; };\n#endif\n"
                            "#ifdef WITH_TWICE\nstruct twice { long a; };\n#endif\nother* o;\n");
     b.database("one", {"history.cpp", "bessel.cpp", "beta.cpp", "twice.cpp"}, "-isystem " + slashes(lib.dir));
-    CHECK(b.run({"record", "-p", "one", "--job", "one"}).code == 0);
+    record_one(b);
     auto o = b.run({"try", "one.rsu.json", "-p", "one"});
     CHECK(o.has("  OWN_HISTORY  (-DOWN_HISTORY with -UHAVE_LIBTEXT"));
     CHECK(o.has("  BY_WORDS  (-DBY_WORDS with -UANY_CPU"));
@@ -1107,7 +1115,7 @@ static void test_next_to_the_option()
     b.write("uri.h", "#ifdef DEBUG\nvoid show(int* u);\n#else\n#define show(u) \\\n    do { \\\n    } while (0)\n#endif\n");
     b.write("uri.c", "#include \"uri.h\"\n#ifdef DEBUG_URI\nvoid show(int* u)\n{\n    *u = 0;\n}\n#endif\nint uri;\n");
     b.database("one", {"trace.c", "other.c", "list.c", "uri.c"}, "", std::string(CXX).find("clang") != std::string::npos ? "clang" : "gcc");
-    CHECK(b.run({"record", "-p", "one", "--job", "one"}).code == 0);
+    record_one(b);
     auto o = b.run({"try", "one.rsu.json", "-p", "one"});
     const size_t broken = o.text.find("DOES NOT COMPILE, errors inside"), second = o.text.find("needs a second option"), other = o.text.find("errors in other code");
     CHECK(o.has("inside code that no job builds: 2"));

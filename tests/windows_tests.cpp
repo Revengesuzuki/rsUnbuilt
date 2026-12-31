@@ -239,6 +239,8 @@ static void test_planted()
     set_environment_variable("PATH", before);
     std::string text;
     CHECK(read_file(slashes(b.dir / "build/loaded"), text) && text == "no");
+    if (text != "no")
+        std::cerr << "a DLL from the build folder: " << (text.empty() ? "the program did not run" : text) << "\n";
     // a relative program is one of the project's own, as in a build
     CHECK(run_process({"../nothing/cl.exe"}, slashes(b.dir / "build"), [](std::string_view) {}).status == 127);
 }
