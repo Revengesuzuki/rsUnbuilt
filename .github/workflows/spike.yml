@@ -1,0 +1,14 @@
+name: Windows question
+on:
+  push:
+    branches: [windows]
+permissions:
+  contents: read
+jobs:
+  ask:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - run: python spike.py
