@@ -20,7 +20,7 @@ is split:
 | Code | Meaning |
 |------|---------|
 | 0 | every job was recorded in full and no unlisted option was found |
-| 1 | at least one option is never built |
+| 1 | at least one option is never built, or, with `try`, does not compile |
 | 2 | a record is missing or incomplete, or the command was wrong |
 
 Code 2 wins over code 1. A missing job may be the one that builds the option.
@@ -40,10 +40,14 @@ and documents get a small number. Before each major version come tests with GCC 
 Clang, a trial on real projects, a check of everything that finds nothing, and a comparison of
 all files before and after a run.
 
-1.0.0: which jobs are missing? `report` names the options that no job builds, sometimes
+1.0.0: `plan`. Which jobs are missing? `report` names the options that no job builds, sometimes
 hundreds of them. Nobody adds a job for each. The next question is how few more jobs would be
 enough, and with which options. The program has what it takes to answer it: it knows the
 switches that open each branch, and it can ask the compiler whether a set of them works together.
+It starts with all options that `try` found to compile, and halves the set until the rest goes
+together. Then every command of the build has to compile with it. A command that does not is
+asked from then on, so the search learns which files matter. The result is small, but nobody
+proves that it is the smallest.
 
 The ones after that are chosen when 1.0.0 is out.
 

@@ -27,9 +27,9 @@ not entered, platform or compiler: 1
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/how-light.webp"><img width="100%" src="docs/images/art/how-dark.webp" alt="Three steps. Every CI job notes which branches it compiled. The notes are put together. What is left has never been compiled."></picture>
 
-This is version 0.12.2. Expect rough edges.
+This is version 1.0.0.
 
-## Three commands
+## Four commands
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/use-light.webp"><img align="right" width="110" src="docs/images/art/use-dark.webp" alt=""></picture>
 
@@ -110,22 +110,63 @@ If the code does not compile, `try` looks for the reason before it blames you:
 | `written for another platform, a compiler or a library` | uses a type, a member or a name from somewhere else |
 | `errors in other code` | the errors are outside the option's own code, two files define the same thing, or a file is another program without the option |
 
-The exit code is 1 for the first two and 2 when the project did not compile
+The exit code of `try` is 1 for the first two and 2 when the project did not compile
 before anything was changed.
 
-`record` and `try` start the programs that `compile_commands.json` names. Use them on a
+Last, find out which jobs are missing:
+
+    rsunbuilt plan records/ --expect 12 -p build
+
+Nobody adds a job for each of 20 options. `plan` puts them into as few sets as it can find and
+prints the compiler flags for each:
+
+```
+extra-1  2 options, 4 branches
+  flags: -DLARGE_BUFFER -DWITH_STATS
+  opens: WITH_STATS, LARGE_BUFFER
+extra-2  1 option, 1 branch
+  flags: -DSMALL_BUFFER
+  opens: SMALL_BUFFER
+in none of them, see rsunbuilt try:
+  WITH_TRACE  does not compile
+
+2 more jobs would build 5 of 6 branches that no job builds
+```
+
+Before it names a set, it compiles every file of the build with these flags and with the
+warnings that your build asks for, `-Werror` included. An option that breaks another file is
+listed at the end with the first error. Give the flags to your build as they are, with CMake in
+`CMAKE_C_FLAGS` and `CMAKE_CXX_FLAGS`. When a header sets the macro again, flags are not enough.
+Such options get a set of their own, and `change config.h:12` says which line to change.
+
+The linker is not asked, and warnings that only come with optimisation are not seen. If the
+linker misses something, the option needs a library or one more source file. Give the job that,
+or put the option into the allow list below and run `plan` again.
+
+We tried it on 23 C and C++ projects with GCC 13, with one build of each as the only job. They
+have 250 never-built options in 962 branches, and 42 more jobs would open 616 of those. We
+built the 36 jobs that need nothing but flags. All of them opened the branches that `plan` had
+named, no more and no fewer, and no file failed to compile. In 8 the linker missed something,
+mostly functions that the option expects from a library or from the user. With Clang 18 we
+tried 14 of these projects, and the branches were the promised ones there too. The longest plan took 71 seconds, where `try` took 14.
+
+`--json FILE` writes the same for a script. In GitHub Actions the output `jobs` goes into a
+matrix, so the missing jobs can run by themselves. The
+[example project](https://github.com/Revengesuzuki/rsUnbuilt-example) does that after each push.
+
+`record`, `try` and `plan` start the programs that `compile_commands.json` names. Use them on a
 project that you would also build. They start nothing else and use no network. `ccache`,
 `sccache` and `distcc` in front of a compiler are left out, and folders in `PATH` count only
 when they start with a `/`.
 
 They write the record, the files after `--json` and `--write-baseline`, and the copy for
-`try`. A file that is already there is replaced only if rsUnbuilt wrote it. Options that
+`try` and `plan`. A file that is already there is replaced only if rsUnbuilt wrote it. Options that
 make a compiler write a file are left out, except for the module cache of Clang, which gets
 new files where your build or Clang keeps it. A compiler that says nothing for 15 minutes is
 stopped and counts as failed. Ctrl-C stops the compilers and removes the copy. After
 `kill -9` the copy stays, look for a folder `rsunbuilt-` with six more letters.
 
-How often is it wrong? We ran it on 151 C and C++ projects that we had not looked at
+How often is `try` wrong? We ran it on 151 C and C++ projects that we had not looked at
 while writing the rules, in eight groups, and read every alarm. The rules were
 changed after each group.
 
@@ -157,7 +198,7 @@ mistake. Your project may well hold a pattern that we have not met yet.
 GCC and Clang mostly agree. In 84 of these projects 3,137 options ended under the same
 heading with both and 59 under another one, half of those in one library.
 
-`action.yml` wraps all three commands and moves the records between jobs. On
+`action.yml` wraps all four commands and moves the records between jobs. On
 64-bit Intel Linux it downloads the program from the release and checks its
 SHA-256, everywhere else it compiles it. The permission `contents: read` is enough. The
 records are put into the folder `rsunbuilt-records` of the checkout. This repository uses the action on

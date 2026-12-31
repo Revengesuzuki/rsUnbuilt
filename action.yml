@@ -4,25 +4,25 @@ author: Revengesuzuki
 
 inputs:
   command:
-    description: record in every build job, then report or try in one job after them
+    description: record in every build job, then report, try or plan in one job after them
     required: true
   job:
     description: "record: a name that no other job uses"
     default: ""
   build:
-    description: "record, try: folder with compile_commands.json"
+    description: "record, try, plan: folder with compile_commands.json"
     default: build
   root:
     description: folder of the project inside the checkout
     default: .
   records:
-    description: "report, try: folder for the downloaded records"
+    description: "report, try, plan: folder for the downloaded records"
     default: rsunbuilt-records
   expect:
-    description: "report, try: number of jobs, or their names separated by commas"
+    description: "report, try, plan: number of jobs, or their names separated by commas"
     default: ""
   allow:
-    description: "report, try: allow list, default .rsunbuilt-allow"
+    description: "report, try, plan: allow list, default .rsunbuilt-allow"
     default: ""
   baseline:
     description: "report: accepted findings, default .rsunbuilt-baseline"
@@ -32,6 +32,9 @@ outputs:
   exit-code:
     description: 0 nothing found, 1 findings, 2 incomplete
     value: ${{ steps.run.outputs.code }}
+  jobs:
+    description: "plan: the jobs that need nothing but flags, as a list for matrix.include with name and flags"
+    value: ${{ steps.run.outputs.jobs }}
 
 runs:
   using: composite
@@ -90,16 +93,16 @@ runs:
         path: rsunbuilt-records/${{ inputs.job }}.rsu.json
 
     - name: Download the records
-      if: inputs.command == 'report' || inputs.command == 'try'
+      if: inputs.command == 'report' || inputs.command == 'try' || inputs.command == 'plan'
       uses: actions/download-artifact@v8
       with:
         pattern: rsunbuilt-*
         path: ${{ inputs.records }}
         merge-multiple: true
 
-    - name: Report or try
+    - name: Report, try or plan
       id: run
-      if: inputs.command == 'report' || inputs.command == 'try'
+      if: inputs.command == 'report' || inputs.command == 'try' || inputs.command == 'plan'
       shell: bash
       env:
         COMMAND: ${{ inputs.command }}
@@ -119,16 +122,27 @@ runs:
         else
           args+=(-p "$BUILD")
         fi
+        if [ "$COMMAND" = plan ]; then
+          rm -f "$RUNNER_TEMP/rsunbuilt-plan.json"
+          args+=(--json "$RUNNER_TEMP/rsunbuilt-plan.json")
+        fi
         code=0
         "$RUNNER_TEMP/rsunbuilt/rsunbuilt" "${args[@]}" > "$RUNNER_TEMP/rsunbuilt.txt" 2>&1 || code=$?
         echo "code=$code" >> "$GITHUB_OUTPUT"
+        if [ "$COMMAND" = plan ]; then
+          jobs='[]'
+          if [ -f "$RUNNER_TEMP/rsunbuilt-plan.json" ]; then
+            jobs=$(jq -c '[.jobs[] | select(.changes == []) | {name, flags}]' "$RUNNER_TEMP/rsunbuilt-plan.json")
+          fi
+          echo "jobs=$jobs" >> "$GITHUB_OUTPUT"
+        fi
         cat "$RUNNER_TEMP/rsunbuilt.txt"
         { echo '```'; grep -v '^::' "$RUNNER_TEMP/rsunbuilt.txt" | sed 's/```/` ` `/g'; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
         exit $code
 
     - name: Unknown command
-      if: ${{ !contains(fromJSON('["record", "report", "try"]'), inputs.command) }}
+      if: ${{ !contains(fromJSON('["record", "report", "try", "plan"]'), inputs.command) }}
       shell: bash
       run: |
-        echo "::error::command must be record, report or try"
+        echo "::error::command must be record, report, try or plan"
         exit 2

@@ -238,6 +238,22 @@ again.
   take away come back. The search for a second option is a third of the compiler
   time now. The rest is one compile for each file that holds the option.
 
+## What `plan` was measured on, 31 December 2026
+
+- 25 projects from a Linux distribution, one build of each, recorded and planned with GCC 13.
+  Two got no job. The others are the numbers in the README. Each job that needs only flags was then configured
+  again with these flags, built and recorded, and the entered branches were compared with
+  the promise. They were the same in all 36.
+- The first try left the warnings of the build out, as `try` does. Two of three jobs in the
+  first project failed then, because it has `-Werror`. Now a file is compiled with its own
+  warnings if it passes with them before anything is changed. Clang warns about
+  `-fmax-errors`, so `-Wfatal-errors` stands in its place there.
+- An option that is fine alone can break a file that `try` never looks at. So the last word
+  has a compile of every command, and the commands that fail join the search (`witnesses_`).
+- Jobs that need a changed header come last and apart. Mixed in, they made nearly every job one of them.
+- What is left: the linker. 8 of the 36 did not link. One option is enough for that, and it
+  takes the others in its job with it. The compiler cannot tell which names a library will bring.
+
 ## The check of 31 December 2026
 
 All of `src`, `action.yml` and the workflows were read from start to end, and

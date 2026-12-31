@@ -3,6 +3,18 @@
 The notes of the versions before 0.12.1 are on the
 [release page](https://github.com/Revengesuzuki/rsUnbuilt/releases).
 
+## 1.0.0
+
+New: `rsunbuilt plan`. `report` names the options that no job builds, `plan` says which jobs
+would build them. It puts the options into a few sets that go together, prints the compiler
+flags for each, and compiles every file of the build with them first, with the warnings that
+the build asks for. What fits nowhere is listed with the reason. `--json` writes the same for
+a script, and the action has an output `jobs` for a matrix.
+
+The linker is not asked. In our trial 8 of 36 suggested jobs compiled but did not link.
+
+Records from 0.12.2 can be used.
+
 ## 0.12.2
 
 The program leaves less behind, and it is harder to lose a file with it.
