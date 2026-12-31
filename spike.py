@@ -2,7 +2,7 @@
 # The projects are not ours, so the log has numbers in the place of names, and what was found
 # is encrypted for the one who asked.
 import base64, hashlib, json, os, re, shutil, subprocess, sys, time
-PORTS = ['0ea55c28f801', 'd846fc5d0425', '3ba51a8839fd', '9a30f6212b16', '95f2e560bdf4', 'c63e082dd70f', '866ae556fee6', 'a48a707eb53f', '8ad3f20d0fbe', '965bf9b55ad0', 'a422afc28aaa', '7d75315954fd', 'af59e3c593ac', 'ff2a9a407f63', '242daddb4ed7', 'ad55a1e09123', '706b47ce7302', '61f2e49ece58', '71277441e2cf', '35b7192134ea', '3d6456d27c73', '88e7cb8164be']
+PORTS = ['0ea55c28f801', '8ad3f20d0fbe', '1675428c4810', 'dc436b329f4d', '64953ce378e5', '7cf4307d3f73', 'c35bd1bd2e2e', '456b84bf66f8', '33f4f67ac812', '3e7fb11a43ca', 'e12ce8285efc', 'd415ca86d714', 'bc2aa557a0a3', '7a49386a3e44', '4af1f2853a79', '9734d5356369', 'ac325890515c', '7ce7af7c6e5e', '7e4f0fd452be', 'c453e8a8a258']
 CERT = """-----BEGIN CERTIFICATE-----
 MIIEATCCAmmgAwIBAgIUdEzCSAIERm9YFrXawDBJOmgOqncwDQYJKoZIhvcNAQEL
 BQAwEDEOMAwGA1UEAwwFdHJpYWwwHhcNMjYxMjMxMTUxMzI2WhcNMjcwMTMwMTUx
