@@ -97,7 +97,7 @@ bool means_never(const std::string& m)
     return names.count(l) || l.ends_with("_comment") || l.ends_with("do_not_compile");
 }
 
-// GL_VERSION_3_2, VK_VERSION_1_0: how some libraries say what they offer
+// GL_VERSION_3_2, VK_VERSION_1_0, LIBRESSL_VERSION_NUMBER: how some libraries say what they offer
 bool version_name(const std::string& m)
 {
     if (m.ends_with("_VERSION") && m.find('_') + 8 == m.size()) // QT_VERSION
@@ -106,6 +106,8 @@ bool version_name(const std::string& m)
     if (v == m.npos || v == 0)
         return false;
     const std::string rest = m.substr(v + 9);
+    if (rest == "NUMBER" || rest == "NUM" || rest == "HEX" || rest == "INT" || rest == "CODE")
+        return true;
     return rest.find('_') != rest.npos && rest.find_first_not_of("0123456789_") == rest.npos;
 }
 

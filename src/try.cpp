@@ -97,7 +97,7 @@ struct Limit {
 
 bool inside(const Finding& g, const CompilerError& e)
 {
-    return std::any_of(g.places.begin(), g.places.end(), [&](const Place& p) { return p.file == e.file && p.line < e.line && e.line <= p.end; });
+    return e.handed || std::any_of(g.places.begin(), g.places.end(), [&](const Place& p) { return p.file == e.file && p.line < e.line && e.line <= p.end; });
 }
 
 // GCC places an error from a macro at its definition, Clang at its use. If the
@@ -799,7 +799,7 @@ private:
                 return l;
             }
             for (CompilerError& e : *errors)
-                if (blame(g_, e); (here || inside(g_, e) || asks_for_file(e.text) || hash_error(e.text)) && !l.has(e)) {
+                if (blame(g_, e), e.handed = handed_over(e); (here || inside(g_, e) || asks_for_file(e.text) || hash_error(e.text)) && !l.has(e)) {
                     l.inside += inside(g_, e);
                     l.refusals += hash_error(e.text);
                     l.errors.push_back(e);
@@ -813,6 +813,73 @@ private:
             }
         }
         return l;
+    }
+
+    // Is this branch another arm of a chain in which the option's code is?
+    bool beside(const std::string& file, const Scan& s, int branch) const
+    {
+        return branch >= 0 && s.branches[size_t(branch)].entered
+            && std::any_of(g_.places.begin(), g_.places.end(), [&](const Place& p) { return p.file == file && s.branches[p.branch].chain == s.branches[size_t(branch)].chain; });
+    }
+
+    // #ifdef TRACE, void trace(...);, #else, #define trace(...): what the callers hand
+    // over is compiled with the option only.
+    bool handed_over(const CompilerError& e) const
+    {
+        const auto it = f_.a.project.sources.find(e.file);
+        if (it == f_.a.project.sources.end() || e.line < 1 || size_t(e.line) > it->second.lines.size() || hash_error(e.text) || asks_for_file(e.text) || inside(g_, e))
+            return false;
+        const auto& lines = it->second.lines;
+        const std::vector<std::string> names = missing_names(e.text).names;
+        // is one of them between the parentheses that open behind this place
+        auto among = [&](int n, size_t at) {
+            int depth = 0;
+            for (; size_t(n) <= lines.size() && n < e.line + 12; ++n, at = 0) {
+                const std::string& l = lines[size_t(n) - 1];
+                const size_t from = at;
+                for (; at < l.size() && (depth += (l[at] == '(') - (l[at] == ')')) > 0; ++at) {
+                }
+                if (n == e.line)
+                    for (auto& w : identifiers(l.substr(from, at - from)))
+                        if (std::find(names.begin(), names.end(), w) != names.end())
+                            return true;
+                if (depth <= 0)
+                    return false;
+            }
+            return false;
+        };
+        for (int n = e.line; n > 0 && n > e.line - 12; --n) {
+            const std::string& l = lines[size_t(n) - 1];
+            if (!directive(l).empty())
+                return false;
+            const size_t end = l.find_last_not_of(" \t\r");
+            if (n < e.line && end != l.npos && (l[end] == ';' || l[end] == '{' || l[end] == '}'))
+                return false; // the statement before
+            for (auto& w : identifiers(l))
+                for (const Site& d : names_.defines(w)) {
+                    if (const size_t call = l.find(w + "("); call == l.npos || !among(n, call + w.size()))
+                        continue;
+                    const auto s = f_.a.project.sources.find(d.file);
+                    if (s == f_.a.project.sources.end() || !beside(d.file, s->second, Names::branch_at(s->second, d.line)))
+                        continue;
+                    std::string define = s->second.lines[size_t(d.line) - 1];
+                    for (size_t k = size_t(d.line); k < s->second.lines.size() && k < size_t(d.line) + 4 && define.ends_with('\\'); ++k)
+                        define.back() = ' ', define += s->second.lines[k];
+                    size_t at = define.find(w + "(");
+                    if (at != define.npos && (at = define.find(')', at)) != define.npos && drops(define.substr(at + 1)))
+                        return true;
+                }
+        }
+        return false;
+    }
+
+    // nothing, ((void)0) or do { } while (0)
+    static bool drops(const std::string& body)
+    {
+        for (auto& w : identifiers(body))
+            if (w != "void" && w != "do" && w != "while")
+                return false;
+        return body.find('\\') == body.npos;
     }
 
     std::optional<Errors> ask(size_t i, const Flags& flags, bool copy, const Limit& limit) const
@@ -1140,6 +1207,17 @@ private:
         return a;
     }
 
+    // The option has a function of its own, and the header knows only the usual one.
+    bool replaces(const CompilerError& e)
+    {
+        const size_t q = e.text.find('\''), end = q == e.text.npos ? q : e.text.find('\'', q + 1);
+        const auto it = f_.a.project.sources.find(e.file);
+        if (e.earlier.empty() || e.earlier[0] == '/' || e.earlier == e.file || end == e.text.npos || e.text.rfind("conflicting types for", 0) != 0 || it == f_.a.project.sources.end())
+            return false;
+        const std::vector<Site>& all = names_.definitions(e.text.substr(q + 1, end - q - 1));
+        return std::any_of(all.begin(), all.end(), [&](const Site& d) { return d.file == e.file && d.line != e.line && beside(d.file, it->second, Names::branch_at(it->second, d.line)); });
+    }
+
     // struct State {, #include "generated/members.h", };
     bool put_together(const std::string& type)
     {
@@ -1277,6 +1355,8 @@ private:
                 now = State::Refused;
             else if (header_unasked(m.names, e, l))
                 now = State::Refused;
+            else if (replaces(e))
+                now = State::Broken;
             else if (!e.earlier.empty() && (e.earlier != e.file || renames(e)))
                 now = State::Elsewhere;
             else if (first == State::NotEntered && !m.names.empty() && m.owner.empty() && (promised(m.names[0]) || banned(m.names[0])))
@@ -2087,6 +2167,18 @@ private:
                 }
                 chosen = false;
             }
+            // void show(int* u) in the option's code, while the header has #define show(u)
+            if (auto it = f_.a.project.sources.find(e.file); e.text.rfind("expected ", 0) == 0 && inside(g_, e) && it != f_.a.project.sources.end() && size_t(e.line) <= it->second.lines.size())
+                for (auto& w : identifiers(it->second.lines[size_t(e.line) - 1]))
+                    for (const Site& own : names_.definitions(w))
+                        if (own.file == e.file && own.line == e.line)
+                            for (const Site& d : names_.defines(w))
+                                if (const auto s = f_.a.project.sources.find(d.file); read_.count(d.file) && s != f_.a.project.sources.end())
+                                    if (const int b = Names::branch_at(s->second, d.line); b >= 0 && s->second.branches[size_t(b)].entered) {
+                                        site.reset();
+                                        about = w, home = d.file;
+                                        offer(settings(avoid(s->second, b), false), 0);
+                                    }
             const Missing m = missing_names(e.text);
             std::vector<std::string> names = m.names;
             const size_t sure = names.size();
