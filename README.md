@@ -27,7 +27,7 @@ not entered, platform or compiler: 1
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/how-light.webp"><img width="100%" src="docs/images/art/how-dark.webp" alt="Three steps. Every CI job notes which branches it compiled. The notes are put together. What is left has never been compiled."></picture>
 
-This is version 0.12.0. Expect rough edges.
+This is version 0.12.1. Expect rough edges.
 
 ## Three commands
 
