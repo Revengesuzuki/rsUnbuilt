@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(rsUnbuilt VERSION 3.0.2 LANGUAGES CXX)
+project(rsUnbuilt VERSION 3.1.0 LANGUAGES CXX)
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release)
@@ -38,6 +38,9 @@ if(MSVC)
   target_sources(rsunbuilt PRIVATE src/rsunbuilt.manifest) # names of files in UTF-8
   set(RSU_MANIFEST ${CMAKE_CURRENT_SOURCE_DIR}/src/rsunbuilt.manifest)
 elseif(MINGW)
+  enable_language(RC)
+  target_sources(rsunbuilt PRIVATE src/rsunbuilt.rc) # brings the same manifest
+  set(RSU_MANIFEST ${CMAKE_CURRENT_SOURCE_DIR}/src/rsunbuilt.rc)
   target_link_options(rsunbuilt PRIVATE -static)
 endif()
 install(TARGETS rsunbuilt)

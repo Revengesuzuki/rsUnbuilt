@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Revengesuzuki
 #pragma once
+#include <memory>
 #include <string>
 
 // A folder among the temporary files. It is removed with the object, and when
@@ -14,6 +15,10 @@ public:
     Scratch& operator=(const Scratch&) = delete;
 
     const std::string& dir() const { return dir_; }
+
+    // A folder for what Clang writes when it crashes. Without it that stays among the
+    // temporary files. Empty if there can be no folder. Call it before the first thread starts.
+    static std::unique_ptr<Scratch> for_crashes();
 
     // Stops the compilers and removes every folder when the program is interrupted.
     // Call it before the first thread starts.

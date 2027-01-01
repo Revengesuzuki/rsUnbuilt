@@ -33,17 +33,18 @@ void mark(Lines& l, size_t n)
     l[n] = true;
 }
 
+std::mutex scans_lock;
+std::map<std::string, Scan> scans;
+
 const Scan& scan_of(const std::string& file)
 {
-    static std::mutex lock;
-    static std::map<std::string, Scan> all;
-    std::lock_guard l(lock);
-    const auto it = all.find(file);
-    if (it != all.end())
+    std::lock_guard l(scans_lock);
+    const auto it = scans.find(file);
+    if (it != scans.end())
         return it->second;
     std::string text;
     read_file(file, text);
-    return all.emplace(file, scan_source(text)).first->second;
+    return scans.emplace(file, scan_source(text)).first->second;
 }
 
 // Follows the line markers in preprocessed text and notes which project lines came through.
@@ -83,6 +84,7 @@ public:
         if (!rest_.empty())
             line(rest_);
         rest_.clear();
+        mark_undecided(false);
     }
 
 private:
@@ -100,32 +102,153 @@ private:
     size_t n_ = 0;
     bool comment_ = false; // the line starts in a /* comment, compilers leave those in
 
-    // Is a comment open at the end of the line?
-    bool open_comment(std::string_view l) const
+    std::string raw_;      // what ends the R"x( that the line starts in
+    size_t raw_lines_ = 0; // line ends in it so far, and in those that closed on its first line
+
+    // Clang 18 counts the line ends in R"(...)" twice: it writes them, and then as many empty lines.
+    // Other versions do not, so the lines behind the literal are compared with the source.
+    enum class Twice { Unknown, Yes, No } twice_ = Twice::Unknown;
+    size_t excess_ = 0;             // too many, if this compiler does so
+    std::vector<std::pair<size_t, size_t>> undecided_; // lines since then that fit both, and excess_ there
+    std::string source_of_;
+    std::vector<std::string> source_; // its lines without spaces and comments
+
+    // Without comments too, Clang leaves most of them out.
+    static std::string without_spaces(std::string_view l)
     {
-        bool open = comment_;
-        for (size_t i = 0; (i = l.find(open ? "*/" : "/*", i)) != l.npos;) {
-            if (!open) { // not behind // and not in a literal
-                char quote = 0;
-                for (size_t k = l.rfind("*/", i) == l.npos ? 0 : l.rfind("*/", i) + 2; k < i; ++k) {
-                    if (quote && l[k] == '\\')
-                        ++k;
-                    else if (quote)
-                        quote = l[k] == quote ? 0 : quote;
-                    else if (l[k] == '"' || l[k] == '\'')
-                        quote = l[k];
-                    else if (l[k] == '/' && l[k + 1] == '/')
-                        return false;
-                }
-                if (quote) {
-                    i += 2;
-                    continue;
-                }
+        std::string out;
+        char quote = 0;
+        for (size_t i = 0; i < l.size(); ++i) {
+            if (quote) {
+                out += l[i];
+                if (l[i] == '\\' && i + 1 < l.size())
+                    out += l[++i];
+                else if (l[i] == quote)
+                    quote = 0;
+            } else if (l.substr(i, 2) == "//") {
+                break;
+            } else if (l.substr(i, 2) == "/*") {
+                i = l.find("*/", i + 2);
+                if (i == l.npos)
+                    break;
+                ++i;
+                out += ' ';
+            } else {
+                out += l[i];
+                if (l[i] == '"' || (l[i] == '\'' && starts_character(l, i)))
+                    quote = l[i];
             }
-            open = !open;
-            i += 2;
         }
-        return open;
+        std::string_view rest;
+        if (directive(out, &rest) == "define") { // printed in another way
+            size_t e = 0;
+            while (e < rest.size() && is_word(rest[e]))
+                ++e;
+            return "#define " + std::string(rest.substr(0, e));
+        }
+        std::erase_if(out, [](unsigned char c) { return std::isspace(c); });
+        return out;
+    }
+
+    void mark_undecided(bool twice)
+    {
+        for (auto& [n, excess] : undecided_)
+            mark(*now_.lines, twice && n > excess ? n - excess : n);
+        undecided_.clear();
+    }
+
+    void decide(bool twice)
+    {
+        twice_ = twice ? Twice::Yes : Twice::No;
+        mark_undecided(twice);
+        if (twice)
+            n_ -= excess_;
+        excess_ = 0;
+    }
+
+    // The line has text. Does its number have to be corrected?
+    void compare(std::string_view l)
+    {
+        if (source_of_ != now_.file) {
+            source_of_ = now_.file;
+            source_.assign(1, {});
+            std::string text;
+            read_file(now_.file, text);
+            for (size_t b = 0; b < text.size();) {
+                const size_t e = std::min(text.find('\n', b), text.size());
+                source_.push_back(without_spaces(std::string_view(text).substr(b, e - b)));
+                b = e + 1;
+            }
+        }
+        const std::string is = without_spaces(l);
+        const bool plain = n_ < source_.size() && source_[n_] == is;
+        const bool twice = n_ > excess_ && n_ - excess_ < source_.size() && source_[n_ - excess_] == is;
+        if (plain != twice && !is.empty())
+            decide(twice);
+    }
+
+    // What is open at the end of the line, a comment or a raw literal?
+    void read_state(std::string_view l)
+    {
+        size_t i = 0;
+        char quote = 0;
+        for (;;) {
+            if (!raw_.empty()) {
+                const size_t e = l.find(raw_, i);
+                if (e == l.npos) {
+                    ++raw_lines_;
+                    break;
+                }
+                i = e + raw_.size();
+                raw_.clear();
+            } else if (comment_) {
+                const size_t e = l.find("*/", i);
+                if (e == l.npos)
+                    break;
+                i = e + 2;
+                comment_ = false;
+            } else if (i >= l.size()) {
+                break;
+            } else if (quote) {
+                if (l[i] == '\\')
+                    ++i;
+                else if (l[i] == quote)
+                    quote = 0;
+                ++i;
+            } else if (const size_t open = l[i] == '"' ? raw_literal(l, i) : 0; open != 0) {
+                raw_ = ")" + std::string(l.substr(i + 1, open - i - 1)) + "\"";
+                i = open + 1;
+            } else if (l[i] == '"' || (l[i] == '\'' && starts_character(l, i))) {
+                quote = l[i++];
+            } else if (l.substr(i, 2) == "//") {
+                break;
+            } else if (l.substr(i, 2) == "/*") {
+                comment_ = true;
+                i += 2;
+            } else {
+                ++i;
+            }
+        }
+        if (!raw_.empty())
+            return;
+        if (now_.lines && twice_ == Twice::Yes)
+            n_ -= std::min(n_, raw_lines_);
+        else if (now_.lines && twice_ == Twice::Unknown)
+            excess_ += raw_lines_;
+        raw_lines_ = 0;
+    }
+
+    // R"x( gives where its ( is, and 0 if the " starts something else
+    static size_t raw_literal(std::string_view l, size_t quote)
+    {
+        size_t b = quote;
+        while (b > 0 && is_word(l[b - 1]))
+            --b;
+        const std::string_view w = l.substr(b, quote - b);
+        if (w != "R" && w != "LR" && w != "uR" && w != "UR" && w != "u8R")
+            return 0;
+        const size_t open = l.find_first_of("( )\\\"\t", quote + 1);
+        return open != l.npos && l[open] == '(' && open - quote <= 17 ? open : 0;
     }
 
     // cl.exe: #line 12 "path", and the marks that the copy of the project has.
@@ -153,8 +276,6 @@ private:
     // # 12 "path" 2 3
     bool marker(std::string_view l)
     {
-        // gcc leaves the indentation of a skipped directive in front of it
-        l.remove_prefix(std::min(l.find_first_not_of(" \t"), l.size()));
         if (l.size() < 5 || l[0] != '#' || l[1] != ' ' || l[2] < '0' || l[2] > '9')
             return false;
         size_t i = 2, n = 0;
@@ -175,6 +296,8 @@ private:
             }
             path += l[i++];
         }
+        mark_undecided(false);
+        excess_ = 0;
         const std::string_view flags = l.substr(std::min(i + 1, l.size()));
         if (command_->style == Style::Cl || really_in(path, flags.starts_with(" 1"), flags.starts_with(" 2"))) {
             auto [it, fresh] = places_.try_emplace(path);
@@ -186,6 +309,8 @@ private:
         }
         n_ = n;
         comment_ = false;
+        raw_.clear();
+        raw_lines_ = 0;
         ++markers;
         // flag 2: back from an include, so the line above was an active #include
         if (now_.lines && n > 1 && l.find(" 2", i) != l.npos)
@@ -232,19 +357,44 @@ private:
         return {&files[s.substr(root_.size() + 1)], FromProject, s};
     }
 
+    // GCC leaves what stands in front of a skipped directive, spaces and comments, in front of the marker
+    std::string_view behind_comments(std::string_view l) const
+    {
+        if (!raw_.empty()) // a marker ends it, whatever it was
+            return l;
+        for (bool open = comment_;;) {
+            if (open) {
+                const size_t e = l.find("*/");
+                if (e == l.npos)
+                    return {};
+                l.remove_prefix(e + 2);
+            }
+            l.remove_prefix(std::min(l.find_first_not_of(" \t\r"), l.size()));
+            open = l.starts_with("/*");
+            if (!open)
+                return l;
+            l.remove_prefix(2);
+        }
+    }
+
     void line(std::string_view l)
     {
-        if (command_->style == Style::Cl ? from_cl(l) : marker(l))
+        const std::string_view text = behind_comments(l);
+        if (command_->style == Style::Cl ? from_cl(l) : marker(text))
             return;
         size_t i = 0;
         while (i < l.size() && (l[i] == ' ' || l[i] == '\t' || l[i] == '\r'))
             ++i;
         if (i < l.size()) {
-            if (now_.lines)
+            if (excess_ > 0 && now_.lines)
+                compare(l);
+            if (excess_ > 0 && now_.lines)
+                undecided_.emplace_back(n_, excess_);
+            else if (now_.lines)
                 mark(*now_.lines, n_);
-            if (l[i] == '#' && !comment_) {
+            if (raw_.empty() && text.starts_with("#")) {
                 std::string_view rest;
-                std::string_view d = directive(l, &rest);
+                std::string_view d = directive(text, &rest);
                 if (d == "pragma" && now_.lines)
                     if (const auto ids = identifiers(rest); ids.size() > 1 && ids[0] == "GCC" && (ids[1] == "target" || ids[1] == "optimize"))
                         target_pragma = true;
@@ -266,7 +416,7 @@ private:
                 }
             }
         }
-        comment_ = open_comment(l);
+        read_state(l);
         ++n_;
         ++lines;
     }
@@ -414,6 +564,12 @@ std::string first_error(const std::string& text)
 }
 
 } // namespace
+
+void forget_sources()
+{
+    std::lock_guard l(scans_lock);
+    scans.clear();
+}
 
 Preprocessed preprocess(const Command& c, const std::string& root, const std::string& build,
                         const std::vector<std::string>& extra, bool definitions)

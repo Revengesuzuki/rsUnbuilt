@@ -9,10 +9,19 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <unordered_set>
 
 bool is_word(char c)
 {
     return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
+}
+
+bool starts_character(std::string_view s, size_t i)
+{
+    size_t b = i;
+    while (b > 0 && i - b < 200 && (is_word(s[b - 1]) || s[b - 1] == '\'')) // no number is longer
+        --b;
+    return b == i || (i - b < 200 && !std::isdigit(static_cast<unsigned char>(s[b])));
 }
 
 // Visual Studio also saves sources in UTF-16, and cl.exe reads them.
@@ -46,12 +55,16 @@ bool read_file(const std::string& path, std::string& out)
     out.clear();
     if (path == "/dev/null" || path == "NUL") // --baseline /dev/null
         return true;
-    if (const auto t = std::filesystem::status(path, ec).type(); t == std::filesystem::file_type::character || t == std::filesystem::file_type::block)
-        return false; // /dev/zero never ends
+    if (const auto t = std::filesystem::status(path, ec).type(); t == std::filesystem::file_type::character || t == std::filesystem::file_type::block || t == std::filesystem::file_type::directory)
+        return false; // /dev/zero never ends, and macOS opens a folder
     std::ifstream f(path, std::ios::binary);
     if (!f)
         return false;
-    out.assign(std::istreambuf_iterator<char>(f), {});
+    try {
+        out.assign(std::istreambuf_iterator<char>(f), {});
+    } catch (const std::ios_base::failure&) { // the disk has an error
+        return false;
+    }
     if (out.starts_with("\xFF\xFE") || out.starts_with("\xFE\xFF"))
         out = from_utf16(out);
     return !f.bad();
@@ -126,7 +139,7 @@ std::string clean(std::string_view s, std::vector<int>& inside)
             std::string close = ")" + std::string(s.substr(i + 2, p - i - 2)) + "\"";
             size_t e = s.find(close, p);
             blank(e == s.npos ? s.size() : e + close.size(), '"');
-        } else if (c == '"' || (c == '\'' && (i == 0 || !is_word(s[i - 1])))) {
+        } else if (c == '"' || (c == '\'' && starts_character(s, i))) {
             size_t e = i + 1;
             while (e < s.size() && s[e] != c && s[e] != '\n')
                 e += s[e] != '\\' || e + 1 >= s.size() ? 1 : s[e + 1] == '\r' && e + 2 < s.size() && s[e + 2] == '\n' ? 3 : 2;
@@ -200,6 +213,7 @@ std::string_view directive(std::string_view line, std::string_view* rest)
 std::vector<std::string> identifiers(std::string_view s)
 {
     std::vector<std::string> out;
+    std::unordered_set<std::string> many; // searching in a list of thousands takes too long
     for (size_t i = 0; i < s.size();) {
         if (!is_word(s[i])) {
             ++i;
@@ -208,11 +222,16 @@ std::vector<std::string> identifiers(std::string_view s)
         size_t b = i;
         while (i < s.size() && is_word(s[i]))
             ++i;
-        std::string w(s.substr(b, i - b));
+        const std::string_view w = s.substr(b, i - b);
         if (std::isdigit(static_cast<unsigned char>(w[0])) || w == "defined" || w == "true" || w == "false")
             continue;
-        if (std::find(out.begin(), out.end(), w) == out.end())
-            out.push_back(w);
+        if (out.size() < 32 ? std::find(out.begin(), out.end(), w) != out.end() : many.count(std::string(w)) != 0)
+            continue;
+        if (out.size() == 31)
+            many.insert(out.begin(), out.end());
+        if (out.size() >= 31)
+            many.emplace(w);
+        out.emplace_back(w);
     }
     return out;
 }
@@ -256,8 +275,11 @@ Scan scan_source(std::string_view text)
             continue;
         }
         auto continued = [](const std::string& l) { return !trim(l).empty() && trim(l).back() == '\\'; };
-        while (continued(joined) && i + 1 < total) {
-            joined.erase(joined.find_last_of('\\'));
+        // #if A /* and the comment goes on in the next line */ && B
+        auto in_comment = [&](int line) { return std::binary_search(r.inside.begin(), r.inside.end(), line); };
+        for (bool slash; ((slash = continued(joined)) || in_comment(i + 2)) && i + 1 < total;) {
+            if (slash)
+                joined.erase(joined.find_last_of('\\'));
             joined += ' ' + r.lines[size_t(++i)];
         }
         std::string_view rest;
@@ -271,6 +293,8 @@ Scan scan_source(std::string_view text)
             b.body = i + 2;
             b.kind = d;
             b.cond = d == "else" ? "" : squeeze(rest);
+            for (int l = first + 2; l <= i + 1; ++l)
+                r.conditions.push_back(l);
             b.chain = b.line;
             if (next) {
                 b.chain = r.branches[size_t(open.back())].chain;
@@ -289,7 +313,7 @@ Scan scan_source(std::string_view text)
         } else if (d == "pragma") {
             if (!silent_pragma(rest))
                 add_own(first + 1, false);
-        } else if (d == "line" && r.line_directive == 0) {
+        } else if ((d == "line" || (!d.empty() && std::isdigit(static_cast<unsigned char>(d[0])))) && r.line_directive == 0) { // # 12 "x.y" is the same
             r.line_directive = first + 1;
         }
         // #error and #warning are never printed back, so they prove nothing

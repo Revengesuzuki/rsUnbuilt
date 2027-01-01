@@ -424,7 +424,7 @@ or something that follows from it.
 3. `#if !IS_ON()`, where the source defines `IS_ON()` as 0 or 1 in two arms: `try`
    does not look for the way to the other definition. None of 69 new projects
    has it, so there is no rule for it.
-4. What comes in the major versions, and what is left for 3.1, is in PLAN.md.
+4. What comes in the major versions, and what the limits are, is in PLAN.md.
 
 ## Making a release
 

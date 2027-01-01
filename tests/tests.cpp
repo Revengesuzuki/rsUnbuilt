@@ -6,6 +6,7 @@
 #include "json.hpp"
 #include "mirror.hpp"
 #include "names.hpp"
+#include "preprocess.hpp"
 #include "process.hpp"
 #include "record.hpp"
 #include "sandbox.hpp"
@@ -13,6 +14,7 @@
 #include "try.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -1575,7 +1577,7 @@ static void test_left_behind()
     one_command(b, {slashes(b.dir / "slow"), "-c", "../a.c"});
     const std::string tests = "export TMPDIR=\"$PWD/tmp\"; WHEN=nowhere \"$0\" record --job one -p build || exit 2; "
                               "(WHEN=/rsunbuilt- exec \"$0\" try one.rsu.json -p build) & p=$!; n=0; while [ $(ls tmp | wc -l) -lt 4 ] || [ -z \"$(find tmp -name pid)\" ]; do sleep 0.1; n=$((n + 1)); [ $n -lt 100 ] || exit 3; done; "
-                              "WHEN=nowhere \"$0\" try one.rsu.json -p build; [ $(ls tmp | wc -l) = 4 ] || exit 4; " // in use
+                              "c=$(ls tmp | wc -l); WHEN=nowhere \"$0\" try one.rsu.json -p build; [ $(ls tmp | wc -l) = $c ] || exit 4; " // in use
                               "kill -9 $p; WHEN=nowhere \"$0\" try one.rsu.json -p build; [ \"$(echo $(ls tmp))\" = 'rsunbuilt-abcdef rsunbuilt-abcdeg rsunbuilt-abcdeh' ] || exit 5";
     CHECK(run_process({"sh", "-c", tests, TOOL}, slashes(b.dir), [](std::string_view) {}).status == 0);
     CHECK(fs::exists(b.dir / "tmp/rsunbuilt-abcdef/keep") && fs::exists(b.dir / "tmp/rsunbuilt-abcdeg/.rsunbuilt-lock"));
@@ -1704,6 +1706,154 @@ static void test_full_names()
     CHECK(read_file(slashes(b.dir / "conf.h"), text) && text == "#undef OPT\n#undef DEEP\n");
 }
 
+// Small things that were wrong before 3.1.0.
+static void test_details()
+{
+    // text
+    bool refused = false;
+    try {
+        Json::parse("\"\\ud800\\u0041\"");
+    } catch (const std::exception&) {
+        refused = true;
+    }
+    CHECK(refused && Json::parse("\"\\ud83d\\ude00\"").str == "\xF0\x9F\x98\x80");
+    Scan s = scan_source("#if defined(A) /* one\n two */ && defined(B)\nint x;\n#endif\n#if C && \\\n D\nint y;\n#endif\n");
+    CHECK(s.branches.size() == 2 && s.branches[0].cond == "defined(A) && defined(B)" && s.branches[1].cond == "C && D");
+    CHECK(s.conditions == (std::vector<int>{2, 6}) && s.branches[0].body == 3);
+    s = scan_source("int f(int c) { return c == L'\"'; } /* x\n#ifdef A\n\" */\n#ifdef B\nint n = 1'000;\n#endif\n");
+    CHECK(s.branches.size() == 1 && s.branches[0].cond == "B");
+    s = scan_source("int f(int c) { switch (c) { case'/*': return 1; }\n#ifdef A\nint n = 0xA'BB'CC; /* ' */\n#endif\nreturn'\"';\n}\n");
+    CHECK(s.branches.size() == 1 && s.branches[0].cond == "A" && s.branches[0].own.size() == 1 && s.inside.empty());
+    CHECK(scan_source("int a;\n# 12 \"x.y\"\nint b;\n").line_directive == 2);
+    std::string names;
+    for (int k = 0; k < 100; ++k)
+        names += "A" + std::to_string(k % 50) + " + defined(A" + std::to_string(k % 40) + ") + ";
+    CHECK(identifiers(names).size() == 50 && identifiers(names)[49] == "A49" && identifiers("A B A defined 12 C").size() == 3);
+    std::string text;
+    CHECK(!read_file(slashes(fs::temp_directory_path()), text));
+
+    { // what compilers print about comments and raw literals, GCC puts a comment in front of a line marker
+        Sandbox b;
+        const std::string after = "#ifdef WITH_A\nint a;\n#endif\nint end;\n#ifdef WITH_B\nint c;\n#endif\nint d;\n";
+        b.write("a.cpp", "/* x */ #if defined(WITH_C)\nint e;\n\n\n\n\n\n\n\n\n\n\n#endif\nint f;\n/* x */ #define WITH_C 1\n");
+        b.write("b.cpp", "const char* r = R\"x(\n#if A\n/*\n)x\" R\"( \n)\";\n" + after);
+        b.write("d.cpp", "#define WITH_B 1\n" + std::string("const char* r = R\"(\n#define WITH_A 1\n)\";\n") + after);
+        b.database("build", {"a.cpp", "b.cpp", "d.cpp"}, "-std=c++11");
+        CHECK(b.run({"record", "--job", "one", "-p", "build"}).code == 0);
+        const Record r = read_record(slashes(b.dir / "one.rsu.json"));
+        CHECK(r.files.at("a.cpp").entered.empty() && r.files.at("b.cpp").entered.empty());
+        CHECK(r.files.at("d.cpp").entered == (std::set<int>{9}));
+    }
+    { // the option stands in the second line, and is no name of the code
+        Sandbox b;
+        b.write("a.c", "#if defined(FIRST) && \\\n    defined(WITH_SECOND)\nint x;\n#endif\nint y;\n");
+        b.database("build", {"a.c"}, "-DFIRST");
+        CHECK(b.run({"record", "--job", "one", "-p", "build"}).code == 0);
+        auto o = b.run({"report", "one.rsu.json"});
+        CHECK(o.code == 1 && o.has("WITH_SECOND"));
+        CHECK(b.run({"report", "one.rsu.json", "--expect", "01"}).code == 1);
+        o = b.run({"report", "one.rsu.json", "--expect", "02"});
+        CHECK(o.code == 2 && o.has("expected 2 jobs, got 1"));
+        CHECK(b.run({"try", "one.rsu.json", "-p", "build", "-j", "5x"}).code == 2);
+        fs::create_directories(b.dir / "list");
+        CHECK(b.run({"report", "one.rsu.json", "--allow", "list"}).code == 2);
+        CHECK(b.run({"report", "one.rsu.json", "--baseline", "list"}).code == 2);
+
+        b.write("empty/compile_commands.json", "[]");
+        o = b.run({"try", "one.rsu.json", "-p", "empty"});
+        CHECK(o.code == 2 && o.has("no C or C++ command"));
+        fs::rename(b.dir / "a.c", b.dir / "a.txt");
+        o = b.run({"report", "one.rsu.json"});
+        CHECK(o.code == 2 && o.has("none of the files in the records"));
+        fs::create_directories(b.dir / "a.c");
+        o = b.run({"report", "one.rsu.json"});
+        CHECK(o.code == 2 && o.has("names a folder as a file: a.c"));
+        b.write("bad.rsu.json", "{\"format\": 1, \"job\": \"x\", \"files\": {\"/etc/passwd\": {\"hash\": \"0\", \"entered\": []}}, \"complete\": true}");
+        o = b.run({"report", "bad.rsu.json"});
+        CHECK(o.code == 2 && o.has("outside the project"));
+    }
+    { // THING_MAX is not the definition of THING
+        Sandbox b;
+        b.write("a.c", "#define THING_MAX THING\n#ifdef OPT\nint x = THING;\n#endif\nint y;\n");
+        b.write("CMakeLists.txt", "check_type_size(\"long\" LONG_OK LANGUAGE C)\nadd_compile_definitions(\"TEXT=(a)\" OFFERED=1)\n");
+        b.write("b.c", "#if LONG_OK\nint p;\n#endif\n#if OFFERED\nint q;\n#endif\nint r;\n");
+        b.database("build", {"a.c", "b.c"}, "");
+        CHECK(b.run({"record", "--job", "one", "-p", "build"}).code == 0);
+        auto o = b.run({"try", "one.rsu.json", "-p", "build"});
+        CHECK(o.code == 1 && o.has("uses a name that this project never defines: 1\n  OPT "));
+        o = b.run({"report", "one.rsu.json"});
+        CHECK(!o.has("LONG_OK") && o.has("declared at CMakeLists.txt:2"));
+    }
+    { // a text with /* in the line that try changes, and what stands below it
+        Sandbox b;
+        b.write("c.h", "#undef OPT // src/*\n#define KEEP int\n#undef LONG \\\n  /* one\n two */\n#define LINE __LINE__\n");
+        b.write("a.c", "#include \"c.h\"\nKEEP k;\n#ifdef OPT\nint x = nothing;\n#endif\n#ifdef LONG\nint l[LINE == 7 ? 1 : -1];\n#endif\n");
+        b.database("build", {"a.c"}, "");
+        CHECK(b.run({"record", "--job", "one", "-p", "build"}).code == 0);
+        const auto o = b.run({"try", "one.rsu.json", "-p", "build"});
+        CHECK(o.code == 1 && o.has("  OPT  (-DOPT in a copy of c.h:1, entered 1 of 1)\n    a.c:4: "));
+        CHECK(o.has("  LONG  (-DLONG in a copy of c.h:3, entered 1 of 1)"));
+        Mirror m(slashes(b.dir), "");
+        CHECK(m.redefine(slashes(b.dir / "c.h"), 1, "OPT", 1) && read_file(m.place(slashes(b.dir)) + "/c.h", text) && text.starts_with("#define OPT 1\n#define KEEP"));
+        CHECK(m.redefine(slashes(b.dir / "c.h"), 3, "LONG", 1) && read_file(m.place(slashes(b.dir)) + "/c.h", text) && text.find("#define LONG 1\n /*\n two */\n#define LINE") != text.npos);
+        // the project in /src, and a library in /usr/src
+        const std::string root = slashes(b.dir), copy = m.place(root);
+        Command c{root, "a.c", {"gcc", "-I" + root, "-I" + root + "/inc", "-DX=\"" + root + "/a\"", "-I" + root + "-old/x", "-I" + root + "+/x"}, {}, "", Style::Gnu, "", false, {}};
+        if (!on_windows)
+            c.args.push_back("-I/opt" + root + "/inc");
+        const Command in = m.inside(c);
+        CHECK(in.dir == copy && in.args[1] == "-I" + copy && in.args[2] == "-I" + copy + "/inc" && in.args[3] == "-DX=\"" + copy + "/a\"");
+        for (size_t i = 4; i < c.args.size(); ++i)
+            CHECK(in.args[i] == c.args[i]);
+    }
+    { // the same file with another text, as since has it
+        Sandbox b;
+        const std::string code = "#define NONE(x)\n#if __COUNTER__ == 0\nint a;\n#endif\n#ifndef Q\nNONE(1)\n#endif\n";
+        const Command c{slashes(b.dir), "a.c", {CXX, "-x", "c", "a.c"}, {}, "", Style::Gnu, "", false, {}};
+        auto seen = [&](size_t line) {
+            const Preprocessed p = preprocess(c, slashes(b.dir), "");
+            const auto f = p.files.find("a.c");
+            return f != p.files.end() && line < f->second.size() && f->second[line];
+        };
+        b.write("a.c", code);
+        CHECK(seen(6));
+        b.write("a.c", "\n\n\n" + code);
+        forget_sources();
+        CHECK(seen(9));
+    }
+}
+
+#ifndef _WIN32
+// What a run leaves that was ended by force before the lock file was there.
+static void test_unused_folders()
+{
+    Sandbox b;
+    b.write("a.c", "#include \"conf.h\"\n#ifdef OPT\nint x;\n#endif\nint y;\n");
+    b.write("conf.h", "#undef OPT\n");
+    b.database("build", {"a.c"}, "");
+    b.write("tmp/rsunbuilt-abcde2/.rsunbuilt-lock.new", "rsunbuilt made");
+    b.write("tmp/rsunbuilt-abcde3/keep", "x");
+    for (const char* n : {"1", "4"})
+        fs::create_directories(b.dir / ("tmp/rsunbuilt-abcde" + std::string(n)));
+    for (const char* n : {"1", "2", "3"})
+        fs::last_write_time(b.dir / ("tmp/rsunbuilt-abcde" + std::string(n)), fs::file_time_type::clock::now() - std::chrono::hours(2));
+    const std::string tests = "export TMPDIR=\"$PWD/tmp\"; \"$0\" record --job one -p build && \"$0\" try one.rsu.json -p build; [ \"$(echo $(ls tmp))\" = 'rsunbuilt-abcde3 rsunbuilt-abcde4' ]";
+    CHECK(run_process({"sh", "-c", tests, TOOL}, slashes(b.dir), [](std::string_view) {}).status == 0);
+}
+
+// Clang leaves a report among the temporary files when it crashes.
+static void test_crashes()
+{
+    Sandbox b;
+    b.write("a.c", "#ifdef OPT\nint x;\n#endif\nint y;\n");
+    fs::create_directories(b.dir / "tmp");
+    script(b, "my-clang", "echo x > \"${CLANG_CRASH_DIAGNOSTICS_DIR:-$TMPDIR}/a-123.c\" || exit 1\nexec " CXX " \"$@\"\n");
+    one_command(b, {slashes(b.dir / "my-clang"), "-x", "c", "-c", "../a.c"});
+    const std::string tests = "export TMPDIR=\"$PWD/tmp\"; \"$0\" record --job one -p build && \"$0\" try one.rsu.json -p build; c=$?; ls tmp; [ -z \"$(ls tmp)\" ] && [ $c = 0 ]";
+    CHECK(run_process({"sh", "-c", tests, TOOL}, slashes(b.dir), [](std::string_view s) { std::cerr << s; }).status == 0);
+}
+#endif
+
 int main()
 {
     test_json();
@@ -1734,10 +1884,13 @@ int main()
     test_made_by_the_build();
     test_last_resort();
     test_since();
+    test_full_names();
+    test_details();
 #ifndef _WIN32 // these need a shell, windows_tests.cpp has its own
     test_hostile();
     test_links();
-    test_full_names();
+    test_unused_folders();
+    test_crashes();
     test_plan();
     test_leaves_nothing();
     test_interrupted();

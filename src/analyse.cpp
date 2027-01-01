@@ -187,8 +187,10 @@ Analysis analyse(const AnalysisInput& in)
     if (records.empty())
         r.gaps.push_back("no record was read");
     if (in.expect.size() == 1 && in.expect[0].find_first_not_of("0123456789") == std::string::npos) {
-        if (std::to_string(jobs.size()) != in.expect[0])
-            r.gaps.push_back("expected " + in.expect[0] + " jobs, got " + std::to_string(jobs.size()));
+        const std::string& all = in.expect[0];
+        const std::string number = all.substr(std::min(all.find_first_not_of('0'), all.size() - 1)); // 03
+        if (std::to_string(jobs.size()) != number)
+            r.gaps.push_back("expected " + number + (number == "1" ? " job" : " jobs") + ", got " + std::to_string(jobs.size()));
     } else {
         for (auto& e : in.expect)
             if (!jobs.count(e))
@@ -207,6 +209,9 @@ Analysis analyse(const AnalysisInput& in)
             auto h = r.project.hashes.find(f);
             if (h == r.project.hashes.end()) { // an extension the walk does not know, or a generated file
                 if (!read_file(root + "/" + f, text)) {
+                    std::error_code ec;
+                    if (fs::exists(root + "/" + f, ec) && generated.count(f) == 0)
+                        r.gaps.push_back(fs::is_directory(root + "/" + f, ec) ? rec.job + " names a folder as a file: " + f : "cannot read " + f);
                     generated.insert(f);
                     continue;
                 }
@@ -225,6 +230,9 @@ Analysis analyse(const AnalysisInput& in)
     }
     if (!changed.empty())
         r.gaps.push_back(plural(changed.size(), "file") + " changed between the records and this checkout, first " + *changed.begin());
+
+    if (entered.empty() && r.gaps.empty())
+        r.gaps.push_back("none of the files in the records is in this checkout, --root has to be the folder that record had");
 
     std::set<std::string> on, off;
     for (auto& [f, lines] : entered) {

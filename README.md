@@ -27,7 +27,7 @@ not entered, platform or compiler: 1
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/how-light.webp"><img width="100%" src="docs/images/art/how-dark.webp" alt="Three steps. Every CI job notes which branches it compiled. The notes are put together. What is left has never been compiled."></picture>
 
-This is version 3.0.2.
+This is version 3.1.0.
 
 ## Five commands
 
@@ -70,7 +70,7 @@ Without it a job that never ran cannot be missed.
 
 The exit code is 0 when nothing was found, 1 when an option is never built and
 2 when the answer cannot be trusted: a job is missing, a file could not be
-preprocessed, a record is damaged, or the records belong to another commit.
+preprocessed, a record is damaged, or the records belong to another commit or another folder.
 A run that ends with 2 prints what it has, but never calls it clean.
 
 Then find out which of the options are already broken:
@@ -154,7 +154,8 @@ have 250 never-built options in 962 branches, and 42 more jobs would open 616 of
 built the 36 jobs that need nothing but flags. All of them opened the branches that `plan` had
 named, no more and no fewer, and no file failed to compile. In 8 the linker missed something,
 mostly functions that the option expects from a library or from the user. With Clang 18 we
-tried 14 of these projects, and the branches were the promised ones there too. The longest plan took 71 seconds, where `try` took 14.
+tried 14 of these projects, and the branches were the promised ones there too. Since version 2.0.0 five of 29 projects get
+another plan, with more branches. Those jobs were not built again. The longest plan took 71 seconds, where `try` took 14.
 
 `--json FILE` writes the same for a script. In GitHub Actions the output `jobs` goes into a
 matrix, so the missing jobs can run by themselves. The
@@ -192,7 +193,7 @@ We tried it on 12 projects in C and C++ with 17 broken options and histories of 
 3 compiled once, and it found the commit that ended that. 9 did not compile when they came. For 5 it
 could only say how far back they are broken, and for 3 of those it named a commit that took the missing name
 out. We read the three commits that it blamed, and the cause is there. Most answers took less than a minute,
-the longest three. In three of these projects we asked git for changes afterwards, and there were none.
+the longest three. It asks one option after the other. In three of these projects we asked git for changes afterwards, and there were none.
 
 They write the record, the files after `--json` and `--write-baseline`, and the copy for
 `try`, `plan`, `since` and `cl.exe`. A file that is already there is replaced only if rsUnbuilt wrote it. Options that
@@ -324,6 +325,9 @@ always with a reason:
 * That an option is fine because `try` compiled it. The linker never runs.
 * With `since`, that the commit did something wrong. It is the first one after which the option does not
   compile, with the compiler and the build folder of today.
+* With `since`, more than the generated headers of today allow. When older sources ask for other names or macros than
+  those have, the answer is `broken at least since`. It does not configure the older version, because that would run the
+  build system of the project. A file that was renamed and changed by more than half in one commit counts as new.
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/divider-light.webp"><img width="100%" src="docs/images/art/divider-dark.webp" alt=""></picture>
 
@@ -333,8 +337,8 @@ always with a reason:
 |---|---|
 | Linux with GCC or Clang | tested, GCC 13, 14 and 15, Clang 18 and 21 and the versions on GitHub's `ubuntu-latest` |
 | macOS with Apple Clang | the tests pass on GitHub's `macos-latest`. Two real projects were built there for `x86_64` and `arm64` in one command, and the record was the same as from two separate builds |
-| Windows with `cl.exe` or `clang-cl` | tested on GitHub's `windows-latest` with `cl.exe` 19.52, for x64 |
-| Windows with GCC (MinGW) or Clang | the tests pass there too. Real projects were not tried. If GCC made rsUnbuilt itself, it cannot read folders with letters outside ASCII in their names, so make it with `cl.exe` |
+| Windows with `cl.exe` or `clang-cl` | tested on GitHub's `windows-latest` with `cl.exe` 19.52, for x64. Older versions, 32-bit and ARM64 were not tried, and `since` not on real projects |
+| Windows with GCC (MinGW) or Clang | the tests pass there too. Real projects were not tried |
 
 ## Code Base Investigator
 

@@ -31,7 +31,8 @@ constexpr std::string_view lock_text = "rsunbuilt made this folder and removes i
 
 // std::filesystem of GCC takes a link to a folder for the folder itself, and would
 // remove what is in there. So this goes by the attributes that Windows has.
-bool remove_all(const std::wstring& dir)
+// keep: a file to leave there, and then the folder stays too.
+bool remove_all(const std::wstring& dir, const std::wstring& keep = {})
 {
     WIN32_FIND_DATAW found{};
     const HANDLE h = FindFirstFileW((dir + L"\\*").c_str(), &found);
@@ -40,7 +41,7 @@ bool remove_all(const std::wstring& dir)
     bool good = true;
     do {
         const std::wstring name = found.cFileName, path = dir + L"\\" + name;
-        if (name == L"." || name == L"..")
+        if (name == L"." || name == L".." || (!keep.empty() && name == keep))
             continue;
         if (found.dwFileAttributes & FILE_ATTRIBUTE_READONLY)
             SetFileAttributesW(path.c_str(), FILE_ATTRIBUTE_NORMAL);
@@ -52,13 +53,23 @@ bool remove_all(const std::wstring& dir)
             good &= remove_all(path);
     } while (FindNextFileW(h, &found));
     FindClose(h);
-    return RemoveDirectoryW(dir.c_str()) != 0 && good;
+    return keep.empty() ? RemoveDirectoryW(dir.c_str()) != 0 && good : good;
 }
 
-void remove_folder(const std::string& dir)
+std::wstring long_name(const std::string& dir)
 {
-    std::wstring name = fs::path(dir).make_preferred().wstring();
-    name = name.starts_with(L"\\\\") ? L"\\\\?\\UNC" + name.substr(1) : L"\\\\?\\" + name; // any length
+    const std::wstring name = fs::path(dir).make_preferred().wstring();
+    return name.starts_with(L"\\\\") ? L"\\\\?\\UNC" + name.substr(1) : L"\\\\?\\" + name; // any length
+}
+
+// The lock file goes last. Without it nobody would know later whose folder this is.
+void remove_folder(const std::string& dir, HANDLE file = INVALID_HANDLE_VALUE)
+{
+    const std::wstring name = long_name(dir);
+    for (int again = 0; again < 20 && !remove_all(name, L".rsunbuilt-lock") && GetFileAttributesW(name.c_str()) != INVALID_FILE_ATTRIBUTES; ++again)
+        Sleep(50);
+    if (file != INVALID_HANDLE_VALUE)
+        CloseHandle(file); // nobody can remove it before
     for (int again = 0; again < 20; ++again) { // a virus scanner can hold a file for a moment
         if (remove_all(name) || GetFileAttributesW(name.c_str()) == INVALID_FILE_ATTRIBUTES)
             return;
@@ -80,8 +91,16 @@ void remove_abandoned(const fs::path& where)
             continue;
         // whoever uses the folder holds this file and shares it with nobody
         const HANDLE file = CreateFileW(fs::path(dir + lock_name).c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-        if (file == INVALID_HANDLE_VALUE)
+        if (file == INVALID_HANDLE_VALUE) {
+            // ended by force before the lock file was there, or when it was gone already
+            WIN32_FILE_ATTRIBUTE_DATA about{};
+            FILETIME now{};
+            GetSystemTimeAsFileTime(&now);
+            auto ticks = [](const FILETIME& t) { return (static_cast<unsigned long long>(t.dwHighDateTime) << 32) | t.dwLowDateTime; };
+            if (GetFileAttributesExW(it->path().c_str(), GetFileExInfoStandard, &about) && ticks(now) > ticks(about.ftLastWriteTime) + 36000000000ull)
+                RemoveDirectoryW(it->path().c_str()); // only an empty one
             continue;
+        }
         char text[64] = {};
         DWORD n = 0;
         const bool ours = GetFileType(file) == FILE_TYPE_DISK && ReadFile(file, text, sizeof text, &n, nullptr) && std::string_view(text, n) == lock_text;
@@ -95,11 +114,8 @@ BOOL WINAPI interrupted(DWORD)
 {
     stop_processes();
     std::lock_guard l(lock);
-    for (auto& [dir, file] : alive) {
-        if (file != INVALID_HANDLE_VALUE)
-            CloseHandle(file); // nobody can remove it before
-        remove_folder(dir);
-    }
+    for (auto& [dir, file] : alive)
+        remove_folder(dir, file);
     TerminateProcess(GetCurrentProcess(), 130);
     return TRUE;
 }
@@ -150,9 +166,8 @@ Scratch::Scratch()
 Scratch::~Scratch()
 {
     std::lock_guard l(lock);
-    if (const HANDLE file = alive[dir_]; file != INVALID_HANDLE_VALUE)
-        CloseHandle(file);
+    const HANDLE file = alive[dir_];
     alive[dir_] = INVALID_HANDLE_VALUE;
-    remove_folder(dir_);
+    remove_folder(dir_, file);
     alive.erase(dir_);
 }

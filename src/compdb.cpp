@@ -289,7 +289,8 @@ void add_from_environment(std::vector<std::string>& args)
     args.insert(std::find_if(args.begin(), args.end(), [](auto& a) { return a == "/link" || a == "-link"; }), both.second.begin(), both.second.end());
 }
 
-// Is one of the first words Clang, also under the name cc?
+} // namespace
+
 bool is_clang(const std::vector<std::string>& args)
 {
 #ifdef __APPLE__
@@ -313,6 +314,8 @@ bool is_clang(const std::vector<std::string>& args)
     return false;
 #endif
 }
+
+namespace {
 
 // With -fmodules Clang does not print the headers of a module, and it writes
 // what it made of them into a folder that stays. So they are read as normal

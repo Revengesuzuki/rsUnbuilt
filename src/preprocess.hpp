@@ -35,6 +35,9 @@ enum Origin { FromCompiler = 1, FromOutside = 2, FromCommand = 4, FromProject = 
 Preprocessed preprocess(const Command& c, const std::string& root, const std::string& build,
                         const std::vector<std::string>& extra = {}, bool definitions = false);
 
+// The sources are others now. Not while another thread preprocesses.
+void forget_sources();
+
 // The canonical path of a file that a compiler named. Leads out of a copy.
 std::string real_path(const Command& c, const std::string& file);
 

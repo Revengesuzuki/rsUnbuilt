@@ -50,7 +50,7 @@ struct UsageError {
 
 unsigned threads(const std::string& s)
 {
-    unsigned long n = std::strtoul(s.c_str(), nullptr, 10);
+    const unsigned long n = s.size() < 5 && s.find_first_not_of("0123456789") == s.npos ? std::strtoul(s.c_str(), nullptr, 10) : 0;
     if (n == 0 || n > 1024)
         throw UsageError{"-j needs a number from 1 to 1024"};
     return unsigned(n);
@@ -88,8 +88,9 @@ int run(int argc, char** argv)
         }
         if (o.job.empty())
             throw UsageError{"record needs --job, a name that no other job uses"};
-        if (o.output.empty() && o.job.find('/') != o.job.npos)
-            throw UsageError{"the job name has a '/', give a file with -o"};
+        if (o.output.empty())
+            if (const size_t at = o.job.find_first_of(on_windows ? "/\\:" : "/"); at != o.job.npos)
+                throw UsageError{"the job name has a '" + o.job.substr(at, 1) + "', give a file with -o"};
         return run_record(o);
     }
     if (a[0] == "report" || a[0] == "try" || a[0] == "plan" || a[0] == "since") {
@@ -143,7 +144,8 @@ void set_environment()
     set_environment_variable("VSLANG", "1033"); // the same for cl.exe
     for (const char* n : {"CCACHE_DISABLE", "BUILDCACHE_DISABLE"}) // g++ can be a link to ccache, which writes into the home folder
         set_environment_variable(n, "1");
-    for (const char* n : {"DEPENDENCIES_OUTPUT", "SUNPRO_DEPENDENCIES"}) // GCC writes there, whatever it is asked to do
+    for (const char* n : {"DEPENDENCIES_OUTPUT", "SUNPRO_DEPENDENCIES", // GCC writes there, whatever it is asked to do, and Clang to the rest
+                          "CC_PRINT_OPTIONS", "CC_PRINT_OPTIONS_FILE", "CC_PRINT_HEADERS", "CC_PRINT_HEADERS_FILE", "CC_LOG_DIAGNOSTICS", "CC_LOG_DIAGNOSTICS_FILE", "CC_PRINT_PROC_STAT", "CC_PRINT_PROC_STAT_FILE"})
         remove_environment_variable(n);
     if (const char* path = std::getenv("PATH")) {
         std::istringstream in(path);

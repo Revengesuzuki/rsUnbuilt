@@ -23,6 +23,7 @@ struct Scan {
     std::vector<Branch> branches; // parents come before children
     std::vector<std::string> lines; // comments and literals blanked out
     std::vector<int> inside;        // lines that start in a comment or a literal, in order
+    std::vector<int> conditions;    // lines that go on with an #if of the line above, in order
     int line_directive = 0;         // first #line, 0 if none
 };
 
@@ -42,3 +43,5 @@ std::string source_hash(std::string_view text);
 bool may_replace(const std::string& path, std::string_view start);
 bool read_file(const std::string& path, std::string& out);
 bool is_word(char c);
+// Does the ' at i start a character? Not in 1'000, but in L'x' and case'x'.
+bool starts_character(std::string_view s, size_t i);

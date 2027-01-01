@@ -134,7 +134,8 @@ void Mirror::copy(const std::string& from, const std::string& to) const
             it.disable_recursion_pending();
         if (it->is_directory(ec) && !link) {
             // no compiler reads .git, and the project may hold the folder for temporary files
-            if (it->path().filename() == ".git" || p == folder_.dir())
+            const std::string name = it->path().filename().string();
+            if (name == ".git" || p == folder_.dir() || (name.starts_with("rsunbuilt-") && fs::exists(it->path() / ".rsunbuilt-lock", ec)))
                 it.disable_recursion_pending();
             else
                 fs::create_directory(twin);
@@ -197,13 +198,11 @@ bool Mirror::redefine(const std::string& file, int line, const std::string& macr
     const std::string_view d = directive(old, &rest);
     if ((d != "define" && d != "undef") || rest.rfind(macro, 0) != 0 || (rest.size() > macro.size() && (is_word(rest[macro.size()]) || rest[macro.size()] == '(')))
         return false;
-    // a comment may start on this line and go on
-    const size_t open = old.rfind("/*");
+    // a comment may start on this line and go on, but "src/*" is none
     std::string now = value ? "#define " + macro + " " + std::to_string(*value) : "";
-    if (open != old.npos && old.find("*/", open) == old.npos)
-        now += " " + old.substr(open);
-    else
-        now += std::string(size_t(more), '\n');
+    now += std::string(size_t(more), '\n');
+    if (const Scan s = scan_source(text); old.find("/*") != old.npos && std::binary_search(s.inside.begin(), s.inside.end(), line + more + 1))
+        now += " /*";
     text.replace(b, e - b, now);
     const bool done = put(file, text);
     changed_[file] = std::move(text);
@@ -225,12 +224,20 @@ Command Mirror::inside(const Command& c) const
             return a == b;
         return (a == '\\' ? '/' : std::tolower(static_cast<unsigned char>(a))) == (b == '\\' ? '/' : std::tolower(static_cast<unsigned char>(b)));
     };
+    // -I/src starts with the project in /src, and -I/usr/src has it in the middle of another path.
+    // On Windows a whole path starts with its drive, and /ID:/src with an option.
+    auto middle = [](const std::string& s, size_t at) {
+        while (!on_windows && at > 0 && std::string_view(" \t=,:;\"'<>|()[]{}").find(s[at - 1]) == std::string_view::npos)
+            if (s[--at] == '/')
+                return true;
+        return false;
+    };
     auto move = [&](std::string& s) {
         for (size_t i = 0; i < s.size();) {
             size_t n = 0;
             for (auto& [from, to] : folders_) {
                 const size_t end = i + from.size();
-                if (end <= s.size() && std::equal(from.begin(), from.end(), s.begin() + long(i), same) && (end == s.size() || !(is_word(s[end]) || s[end] == '-' || s[end] == '.'))) {
+                if (end <= s.size() && std::equal(from.begin(), from.end(), s.begin() + long(i), same) && (end == s.size() || !(is_word(s[end]) || s[end] == '-' || s[end] == '.' || s[end] == '+')) && !middle(s, i)) {
                     s.replace(i, from.size(), to);
                     n = to.size();
                     break;

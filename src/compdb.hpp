@@ -26,6 +26,9 @@ struct Command {
 // do without them.
 std::vector<Command> load_commands(const std::string& path, const std::function<std::string()>& cache = {});
 
+// Is one of the first words Clang, also under the name cc?
+bool is_clang(const std::vector<std::string>& args);
+
 std::vector<std::string> split_command(const std::string& s);
 
 // The arguments for GCC and Clang without those that write a file, and without the warnings.

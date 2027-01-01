@@ -2466,6 +2466,7 @@ namespace {
 struct Work {
     Analysis r;
     std::unique_ptr<Scratch> modules; // of Clang
+    std::unique_ptr<Scratch> crashes; // of Clang
     std::unique_ptr<Trier::Facts> facts;
     std::unique_ptr<Names> names;
     std::vector<Result> results; // one for each finding
@@ -2503,9 +2504,16 @@ bool try_all(const TryOptions& o, bool whole, Work& w)
         return false;
     }
 
+    if (std::any_of(commands.begin(), commands.end(), [](auto& c) { return !c.args.empty() && (c.style == Style::ClangCl || is_clang(c.args)); }))
+        w.crashes = Scratch::for_crashes();
+
     // which command reads which file, and does it compile as it is
     const std::string build = build_folder(db.string(), root);
     commands.erase(std::remove_if(commands.begin(), commands.end(), [](const Command& c) { return c.skip; }), commands.end());
+    if (commands.empty()) {
+        std::cerr << "INCOMPLETE, nothing was tried:\n  " << db.string() << ": no C or C++ command in this file\n";
+        return false;
+    }
     std::map<std::string, std::vector<const Place*>> wanted;
     for (auto& [name, g] : r.findings)
         for (auto& p : g.places)
@@ -2571,6 +2579,7 @@ size_t say_unusable(Work& w)
 {
     Trier::Facts& facts = *w.facts;
     w.modules.reset();
+    w.crashes.reset();
     facts.marked.reset();
     facts.mirrors.clear(); // whoever reads the output may stop early, and that ends this program
     size_t bad = 0;
