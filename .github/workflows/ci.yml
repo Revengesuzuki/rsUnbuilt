@@ -43,7 +43,7 @@ jobs:
 
   windows:
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
         with:
@@ -60,6 +60,10 @@ jobs:
           cmake -B build -DRSU_TEST_COMPILER=clang++ || exit /b 1
           cmake --build build || exit /b 1
           ctest --test-dir build --output-on-failure -R rsu_tests || exit /b 1
+          rem the program made with GCC
+          cmake -S . -B made -G Ninja -DCMAKE_CXX_COMPILER=g++ || exit /b 1
+          cmake --build made || exit /b 1
+          ctest --test-dir made --output-on-failure -R rsu_windows_tests || exit /b 1
       - uses: ./
         with:
           command: record
