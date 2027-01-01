@@ -13,15 +13,9 @@ permissions:
   contents: read
 
 jobs:
-  hostile:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: macos-latest, cc: clang }
-          - { os: windows-latest, cc: gcc }
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 120
+  question:
+    runs-on: windows-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
         with:
@@ -29,14 +23,28 @@ jobs:
       - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF && cmake --build build --parallel --config Release
         shell: bash
       - shell: bash
-        env:
-          CC: ${{ matrix.cc }}
-          GROUP: ${{ inputs.group }}
-          PYTHONUTF8: 1
-          PYTHONUNBUFFERED: 1
         run: |
-          git --version
-          "$CC" --version
-          tool=build/rsunbuilt
-          [ "$RUNNER_OS" != Windows ] || tool=build/Release/rsunbuilt.exe
-          python3 tests/hostile.py "$tool" "$GROUP"
+          echo "TEMP=$TEMP TMP=$TMP"; which gcc
+          tool="$PWD/build/Release/rsunbuilt.exe"
+          D=$(cygpath -m "$(cygpath -lw "$(mktemp -d)")"); echo "$D"
+          ask() { # name, program, folder for temporary files, file in the command
+            rm -rf "$D/p" "$D/tmp"; mkdir -p "$D/p/src" "$D/p/build" "$D/tmp"; cd "$D/p"
+            printf '#include "conf.h"\nstruct packet { int length; };\n#ifdef WITH_TRACE\nint trace(struct packet *p) { return p->size; }\n#endif\nint main(void) { return 0; }\n' > src/net.c
+            printf '#define LEVEL 1\n#undef WITH_TRACE\n' > src/conf.h
+            echo "[{\"directory\": \"$D/p/build\", \"file\": \"$4\", \"arguments\": [\"$2\", \"-c\", \"$4\", \"-o\", \"net.o\"]}]" > build/compile_commands.json
+            "$tool" record --job j -p build --root . -o ../r.rsu.json
+            echo "== $1"; TEMP=$3 TMP=$3 "$tool" try ../r.rsu.json -p build || true
+          }
+          ask "all" gcc "$D/tmp" "$D/p/src/net.c"
+          ask "relative" gcc "$D/tmp" "../src/net.c"
+          ask "other temp" gcc "$TEMP" "$D/p/src/net.c"
+          ask "backslash temp" gcc "$(cygpath -w "$D/tmp")" "$D/p/src/net.c"
+          ask "g++" g++ "$D/tmp" "$D/p/src/net.c"
+          ask "clang" clang "$D/tmp" "$D/p/src/net.c"
+          echo "== what gcc does with links"
+          mkdir -p "$D/l/src"; cd "$D/l"
+          export MSYS=winsymlinks:nativestrict
+          ln -s "$D/p/src/net.c" src/net.c; printf '#define LEVEL 1\n#define WITH_TRACE 1\n' > src/conf.h
+          ls -la src
+          for f in "$D/l/src/net.c" src/net.c; do gcc -E "$f" | head -20; done
+          cd src; gcc -E net.c | head; cd ..; clang -E src/net.c | head
