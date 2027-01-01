@@ -12,7 +12,7 @@
 
 // A copy of the project in the folder for temporary files, made of symbolic
 // links. One header in it can be changed without touching the project. Where
-// Windows does not allow links the files are copied.
+// Windows does not allow links the files are copied, and its sources always.
 class Mirror {
 public:
     // build is empty when the project is built inside its source tree.

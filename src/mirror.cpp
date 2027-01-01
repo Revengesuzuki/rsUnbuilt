@@ -45,6 +45,23 @@ void Mirror::lay_out()
     }
 }
 
+// Can this file hold an #if? Any name can be included, so its size decides.
+static bool may_have_branches(const std::string& file)
+{
+    static const std::set<std::string> others = {".o", ".obj", ".a", ".lib", ".so", ".dll", ".exe", ".pdb", ".ilk", ".pch", ".gch", ".ifc", ".png", ".jpg", ".zip", ".gz", ".json"};
+    std::error_code ec;
+    const auto size = fs::file_size(file, ec);
+    return !ec && size > 0 && size < (16u << 20) && !others.count(fs::path(file).extension().string());
+}
+
+// GCC on Windows takes the real path of a file when that is shorter, and then looks
+// for the headers next to the original. So what it may read is copied there.
+static void stand_in(const std::string& original, const std::string& copy)
+{
+    if (!on_windows || !may_have_branches(original) || !copy_file(original, copy))
+        link_or_copy(original, copy);
+}
+
 bool Mirror::stays_here(const std::string& copy) const
 {
     std::error_code ec;
@@ -64,7 +81,7 @@ void Mirror::bring(const std::string& original) const
     if (fs::is_directory(original, ec) && !is_link(original))
         copy(original, to);
     else if (const std::string target = canonical_path(original, ec); !ec)
-        link_or_copy(target, to);
+        stand_in(target, to);
 }
 
 bool Mirror::write(const std::string& original, const std::string& text) const
@@ -78,15 +95,6 @@ bool Mirror::write(const std::string& original, const std::string& text) const
     out << text;
     out.close();
     return bool(out);
-}
-
-// Can this file hold an #if? Any name can be included, so its size decides.
-static bool may_have_branches(const std::string& file)
-{
-    static const std::set<std::string> others = {".o", ".obj", ".a", ".lib", ".so", ".dll", ".exe", ".pdb", ".ilk", ".pch", ".gch", ".ifc", ".png", ".jpg", ".zip", ".gz", ".json"};
-    std::error_code ec;
-    const auto size = fs::file_size(file, ec);
-    return !ec && size > 0 && size < (16u << 20) && !others.count(fs::path(file).extension().string());
 }
 
 bool Mirror::put(const std::string& original, const std::string& text) const
@@ -110,7 +118,7 @@ void Mirror::put_back(const std::string& original) const
     }
     const std::string copy = twin(original);
     fs::remove(copy);
-    link_or_copy(original, copy);
+    stand_in(original, copy);
 }
 
 void Mirror::copy(const std::string& from, const std::string& to) const
