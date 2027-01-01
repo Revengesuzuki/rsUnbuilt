@@ -1,0 +1,3 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Visual Studio takes the manifest itself, GCC on Windows gets it from here.
+1 24 "rsunbuilt.manifest"

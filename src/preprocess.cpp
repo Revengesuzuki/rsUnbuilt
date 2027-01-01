@@ -33,17 +33,18 @@ void mark(Lines& l, size_t n)
     l[n] = true;
 }
 
+std::mutex scans_lock;
+std::map<std::string, Scan> scans;
+
 const Scan& scan_of(const std::string& file)
 {
-    static std::mutex lock;
-    static std::map<std::string, Scan> all;
-    std::lock_guard l(lock);
-    const auto it = all.find(file);
-    if (it != all.end())
+    std::lock_guard l(scans_lock);
+    const auto it = scans.find(file);
+    if (it != scans.end())
         return it->second;
     std::string text;
     read_file(file, text);
-    return all.emplace(file, scan_source(text)).first->second;
+    return scans.emplace(file, scan_source(text)).first->second;
 }
 
 // Follows the line markers in preprocessed text and notes which project lines came through.
@@ -104,26 +105,25 @@ private:
     bool open_comment(std::string_view l) const
     {
         bool open = comment_;
-        for (size_t i = 0; (i = l.find(open ? "*/" : "/*", i)) != l.npos;) {
-            if (!open) { // not behind // and not in a literal
-                char quote = 0;
-                for (size_t k = l.rfind("*/", i) == l.npos ? 0 : l.rfind("*/", i) + 2; k < i; ++k) {
-                    if (quote && l[k] == '\\')
-                        ++k;
-                    else if (quote)
-                        quote = l[k] == quote ? 0 : quote;
-                    else if (l[k] == '"' || l[k] == '\'')
-                        quote = l[k];
-                    else if (l[k] == '/' && l[k + 1] == '/')
-                        return false;
-                }
-                if (quote) {
-                    i += 2;
-                    continue;
-                }
+        char quote = 0;
+        for (size_t i = 0; i < l.size(); ++i) {
+            if (open) {
+                if ((i = l.find("*/", i)) == l.npos)
+                    return true;
+                open = false, ++i;
+            } else if (quote) {
+                if (l[i] == '\\')
+                    ++i;
+                else if (l[i] == quote)
+                    quote = 0;
+            } else if (l[i] == '"' || (l[i] == '\'' && starts_character(l, i))) {
+                quote = l[i];
+            } else if (l[i] == '/' && i + 1 < l.size()) {
+                if (l[i + 1] == '/')
+                    return false;
+                if (l[i + 1] == '*')
+                    open = true, ++i;
             }
-            open = !open;
-            i += 2;
         }
         return open;
     }
@@ -414,6 +414,12 @@ std::string first_error(const std::string& text)
 }
 
 } // namespace
+
+void forget_sources()
+{
+    std::lock_guard l(scans_lock);
+    scans.clear();
+}
 
 Preprocessed preprocess(const Command& c, const std::string& root, const std::string& build,
                         const std::vector<std::string>& extra, bool definitions)

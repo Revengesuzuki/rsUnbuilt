@@ -117,7 +117,7 @@ bool looks_like_definition(const std::string& l, size_t at, std::string_view nam
 {
     std::string_view rest;
     if (std::string_view d = directive(l, &rest); !d.empty())
-        return d == "define" && rest.rfind(name, 0) == 0;
+        return d == "define" && rest.rfind(name, 0) == 0 && (rest.size() == name.size() || !is_word(rest[name.size()]));
     size_t b = at, e = at + name.size();
     while (b > 0 && std::isspace(static_cast<unsigned char>(l[b - 1])))
         --b;
@@ -187,7 +187,7 @@ void Names::read_all()
         int depth = 0;
         for (size_t i = 0; i < s.lines.size(); ++i) {
             const std::string& l = s.lines[i];
-            const bool code = directive(l).empty();
+            const bool code = directive(l).empty() && !std::binary_search(s.conditions.begin(), s.conditions.end(), int(i) + 1);
             if (code && !l.empty() && !std::isspace(static_cast<unsigned char>(l[0])) && l[0] != ')')
                 depth = 0; // a new declaration, whatever an #if did to the count
             const int b = owner[i + 1];

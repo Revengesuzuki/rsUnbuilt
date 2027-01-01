@@ -336,7 +336,7 @@ std::string gnu_words(const std::string& text, const std::string& source)
         return "expected expression before " + first;
     if (code == "2371" || code == "2372" || code == "2373" || code == "2370" || code == "2040" || code == "2556")
         return "conflicting types for " + first;
-    if (code == "2084" || code == "2086" || code == "2374" || code == "2369" || code == "2370" || code == "2766" || code == "2995")
+    if (code == "2084" || code == "2086" || code == "2374" || code == "2369" || code == "2766" || code == "2995")
         return "redefinition of " + first;
     if (code == "2011") // 'p': 'struct' type redefinition
         return "redefinition of '" + (q.size() > 1 ? q[1] + " " : "") + q[0] + "'";

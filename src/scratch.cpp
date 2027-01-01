@@ -7,6 +7,7 @@
 #include <cctype>
 #include <csignal>
 #include <cstdlib>
+#include <ctime>
 #include <fcntl.h>
 #include <filesystem>
 #include <mutex>
@@ -17,6 +18,7 @@
 #include <sys/stat.h>
 #include <thread>
 #include <unistd.h>
+#include <vector>
 
 namespace fs = std::filesystem;
 
@@ -27,6 +29,19 @@ std::set<std::string> alive; // folders to remove
 
 constexpr const char* lock_name = "/.rsunbuilt-lock";
 constexpr std::string_view lock_text = "rsunbuilt made this folder and removes it\n";
+
+// The lock file goes last. Without it nobody would know later whose folder this is.
+void remove_folder(const std::string& dir)
+{
+    std::error_code ec;
+    std::vector<fs::path> all;
+    for (auto it = fs::directory_iterator(dir, ec); !ec && it != fs::directory_iterator(); it.increment(ec))
+        if (it->path().filename() != lock_name + 1)
+            all.push_back(it->path());
+    for (auto& p : all)
+        fs::remove_all(p, ec); // removes links, not what they lead to
+    fs::remove_all(dir, ec);
+}
 
 // Removes folders that no program holds any more. Only those with our lock
 // file in them, of the same user, and never through a link.
@@ -41,13 +56,21 @@ void remove_abandoned(const fs::path& where)
         if (lstat(dir.c_str(), &s) != 0 || !S_ISDIR(s.st_mode) || s.st_uid != geteuid())
             continue;
         const int fd = open((dir + lock_name).c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
-        if (fd < 0)
+        if (fd < 0) {
+            // ended by force before the lock file was there, or when it was gone already
+            if (time(nullptr) - s.st_mtime > 3600) {
+                struct stat early {};
+                const std::string file = dir + lock_name + ".new";
+                if (lstat(file.c_str(), &early) == 0 && S_ISREG(early.st_mode) && early.st_size <= off_t(lock_text.size()))
+                    unlink(file.c_str());
+                rmdir(dir.c_str()); // only an empty one
+            }
             continue;
+        }
         std::string text(lock_text.size() + 1, '\0');
         const bool ours = fstat(fd, &s) == 0 && S_ISREG(s.st_mode) && s.st_uid == geteuid() && read(fd, text.data(), text.size()) == ssize_t(lock_text.size()) && text.starts_with(lock_text);
-        std::error_code ignored;
         if (ours && flock(fd, LOCK_EX | LOCK_NB) == 0)
-            fs::remove_all(dir, ignored);
+            remove_folder(dir);
         close(fd);
     }
 }
@@ -69,10 +92,9 @@ void Scratch::clean_up_on_signals()
         sigwait(&set, &s);
         stop_processes();
         std::lock_guard l(lock);
-        std::error_code ec;
         for (int again = 0; again < 3; ++again) // another thread may still be adding links
             for (auto& d : alive)
-                fs::remove_all(d, ec);
+                remove_folder(d);
         _exit(128 + s);
     }).detach();
 }
@@ -100,8 +122,7 @@ Scratch::Scratch()
 
 Scratch::~Scratch()
 {
-    std::error_code ec;
-    fs::remove_all(dir_, ec); // removes links, not what they lead to
+    remove_folder(dir_);
     if (lock_ >= 0)
         close(lock_);
     std::lock_guard l(lock);

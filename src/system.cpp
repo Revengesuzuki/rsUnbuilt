@@ -1,14 +1,29 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Revengesuzuki
 #include "system.hpp"
+#include "scratch.hpp"
 
 #include <algorithm>
 #include <cstdlib>
+#include <memory>
 #include <stdexcept>
 
 namespace fs = std::filesystem;
 
 bool links_allowed = true;
+
+std::unique_ptr<Scratch> Scratch::for_crashes()
+{
+    if (std::getenv("CLANG_CRASH_DIAGNOSTICS_DIR")) // the user wants to have them
+        return {};
+    try {
+        auto made = std::make_unique<Scratch>();
+        set_environment_variable("CLANG_CRASH_DIAGNOSTICS_DIR", made->dir());
+        return made;
+    } catch (const std::exception&) {
+        return {};
+    }
+}
 
 #ifndef _WIN32
 #include <fnmatch.h>

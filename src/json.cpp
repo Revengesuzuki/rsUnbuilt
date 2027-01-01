@@ -99,7 +99,10 @@ struct Reader {
                 unsigned v = hex4();
                 if (v >= 0xD800 && v < 0xDC00 && s.substr(i, 2) == "\\u") {
                     i += 2;
-                    v = 0x10000 + ((v - 0xD800) << 10) + (hex4() - 0xDC00);
+                    const unsigned low = hex4();
+                    if (low < 0xDC00 || low > 0xDFFF)
+                        fail("bad \\u escape");
+                    v = 0x10000 + ((v - 0xD800) << 10) + (low - 0xDC00);
                 }
                 utf8(out, v);
                 break;

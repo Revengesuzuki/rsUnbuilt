@@ -90,7 +90,6 @@ bool platform_name(const std::string& m)
     return false;
 }
 
-// OPENSSL_IS_BORINGSSL gives OPENSSL. Empty for prefixes that say nothing.
 // #ifdef notdef is an old way to write #if 0
 bool means_never(const std::string& m)
 {
@@ -113,6 +112,7 @@ bool version_name(const std::string& m)
     return rest.find('_') != rest.npos && rest.find_first_not_of("0123456789_") == rest.npos;
 }
 
+// OPENSSL_IS_BORINGSSL gives OPENSSL_. Empty for prefixes that say nothing.
 std::string library_prefix(const std::string& m)
 {
     static const std::set<std::string> common = {"NO", "USE", "WITH", "WITHOUT", "ENABLE", "DISABLE", "DEBUG", "BUILD", "MAX", "MIN", "TEST"};
@@ -296,14 +296,22 @@ void Project::read_build_file(const std::string& rel, const std::string& text)
             continue;
         }
         if (starts(call, "check_")) { // check_c_source_compiles("int main(void) {}" NAME)
+            static const std::set<std::string> after = {"LANGUAGE", "FAIL_REGEX", "SRC_EXT", "BUILTIN_TYPES_ONLY", "OUTPUT_VARIABLE"};
             std::string last;
+            bool options = false; // what may follow the name
             size_t k = p + 1;
             for (int depth = 1; k < text.size() && depth > 0; ++k) {
                 if (text[k] == '"')
                     while (++k < text.size() && text[k] != '"')
                         k += text[k] == '\\';
                 else if (is_word(text[k]))
-                    last = word_at(k), k += last.size() - 1;
+{
+                    const std::string w = word_at(k);
+                    k += w.size() - 1;
+                    options |= after.count(w) != 0;
+                    if (!options)
+                        last = w;
+                }
                 else
                     depth += text[k] == '(' ? 1 : text[k] == ')' ? -1 : 0;
             }
@@ -311,7 +319,18 @@ void Project::read_build_file(const std::string& rel, const std::string& text)
             i = std::min(k, text.size()) - 1;
             continue;
         }
-        size_t close = text.find(')', p);
+        size_t close = p + 1; // the end of the call, "(default on)" in a text is not
+        for (int depth = 1; close < text.size(); ++close) {
+            if (text[close] == '"')
+                while (++close < text.size() && text[close] != '"')
+                    close += text[close] == '\\';
+            else if (text[close] == '#')
+                close = std::min(text.find('\n', close), text.size());
+            else if ((depth += text[close] == '(' ? 1 : text[close] == ')' ? -1 : 0) == 0)
+                break;
+        }
+        if (close >= text.size()) // no CMake would read that
+            close = text.find(')', p);
         std::string body = text.substr(p + 1, close == text.npos ? text.npos : close - p - 1);
         auto ids = identifiers(body);
         if (ids.empty())
@@ -460,6 +479,8 @@ void Project::load(const std::string& root)
             std::string_view rest;
             std::string_view d = directive(s.lines[i], &rest);
             if (d.empty()) {
+                if (std::binary_search(s.conditions.begin(), s.conditions.end(), int(i) + 1))
+                    continue; // #if A && \, and B in the next line
                 for (auto& w : identifiers(s.lines[i]))
                     if (tested_.count(w))
                         in_code_.insert(w);
@@ -608,7 +629,7 @@ bool Project::wraps_option(const std::string& cond, const std::string& name) con
         return false;
     for (size_t at = cond.find(name); at != cond.npos; at = cond.find(name, at + name.size())) {
         const size_t b = cond.find_first_not_of(' ', at + name.size());
-        if (b == cond.npos || cond[b] != '(')
+        if (b == cond.npos || cond[b] != '(' || (at > 0 && is_word(cond[at - 1])))
             continue;
         const auto ids = identifiers(std::string_view(cond).substr(b, cond.find(')', b) - b));
         if (ids.size() == 1 && !declared(ids[0]).empty())

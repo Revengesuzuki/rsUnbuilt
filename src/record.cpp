@@ -39,6 +39,7 @@ int run_record(const RecordOptions& o)
     if (fs::is_directory(db))
         db /= "compile_commands.json";
 
+    std::unique_ptr<Scratch> crashes;
     std::vector<Command> commands;
     std::unique_ptr<Scratch> modules; // of Clang
     try {
@@ -51,6 +52,8 @@ int run_record(const RecordOptions& o)
         std::cerr << "rsunbuilt: " << e.what() << "\n";
         return 2;
     }
+    if (std::any_of(commands.begin(), commands.end(), [](auto& c) { return !c.args.empty() && (c.style == Style::ClangCl || is_clang(c.args)); }))
+        crashes = Scratch::for_crashes();
     const std::string build = build_folder(db.string(), root);
     std::unique_ptr<Mirror> marked; // for cl.exe
     try {
@@ -118,6 +121,9 @@ int run_record(const RecordOptions& o)
     std::sort(r.failures.begin(), r.failures.end());
     std::sort(r.skipped.begin(), r.skipped.end());
 
+    marked.reset(); // whoever reads the output may stop early, and that ends this program
+    modules.reset();
+    crashes.reset();
     try {
         write_record(r, out);
     } catch (const std::exception& e) {
@@ -126,10 +132,10 @@ int run_record(const RecordOptions& o)
     }
     std::cout << r.job << ": " << r.commands << (r.commands == 1 ? " command, " : " commands, ") << r.files.size() << (r.files.size() == 1 ? " project file" : " project files") << ", written to " << out << "\n";
     if (!r.skipped.empty())
-        std::cout << "skipped " << r.skipped.size() << " commands that are not C or C++, first: " << r.skipped[0] << "\n";
+        std::cout << "skipped " << r.skipped.size() << (r.skipped.size() == 1 ? " command that is" : " commands that are") << " not C or C++, first: " << r.skipped[0] << "\n";
     if (r.failures.empty())
         return 0;
-    std::cerr << "INCOMPLETE: " << r.failures.size() << " commands could not be recorded\n";
+    std::cerr << "INCOMPLETE: " << r.failures.size() << (r.failures.size() == 1 ? " command" : " commands") << " could not be recorded\n";
     for (size_t i = 0; i < r.failures.size() && i < 5; ++i)
         std::cerr << "  " << r.failures[i].first << ": " << r.failures[i].second << "\n";
     if (std::any_of(r.failures.begin(), r.failures.end(), [](auto& f) { return f.second.find("No such file") != f.second.npos || f.second.find("no such file") != f.second.npos || f.second.find("file not found") != f.second.npos; }))
@@ -187,7 +193,7 @@ static int whole(double d) { return d >= 0 && d <= 2147483647.0 ? int(d) : 0; }
 static bool inside_project(const std::string& name)
 {
     const fs::path p(name);
-    return !name.empty() && p.is_relative() && std::find(p.begin(), p.end(), "..") == p.end();
+    return !name.empty() && !p.has_root_path() && std::find(p.begin(), p.end(), "..") == p.end();
 }
 
 Record read_record(const std::string& path)

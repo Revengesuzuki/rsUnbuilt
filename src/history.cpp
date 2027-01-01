@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Revengesuzuki
 #include "history.hpp"
+#include "preprocess.hpp"
 #include "process.hpp"
 #include "scan.hpp"
 #include "system.hpp"
@@ -209,5 +210,6 @@ bool History::go_to(const std::string& id)
     const bool good = git({"--work-tree=" + mirror_->place(top_), "read-tree", "--reset", "-u", id}, out);
     remove_environment_variable("GIT_INDEX_FILE");
     now_ = good ? id : std::string();
+    forget_sources();
     return good;
 }
