@@ -27,7 +27,7 @@ not entered, platform or compiler: 1
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/how-light.webp"><img width="100%" src="docs/images/art/how-dark.webp" alt="Three steps. Every CI job notes which branches it compiled. The notes are put together. What is left has never been compiled."></picture>
 
-This is version 1.0.1.
+This is version 2.0.0.
 
 ## Four commands
 
@@ -149,7 +149,7 @@ The linker is not asked, and warnings that only come with optimisation are not s
 linker misses something, the option needs a library or one more source file. Give the job that,
 or put the option into the allow list below and run `plan` again.
 
-We tried it on 23 C and C++ projects with GCC 13, with one build of each as the only job. They
+We tried version 1.0.0 of it on 23 C and C++ projects with GCC 13, with one build of each as the only job. They
 have 250 never-built options in 962 branches, and 42 more jobs would open 616 of those. We
 built the 36 jobs that need nothing but flags. All of them opened the branches that `plan` had
 named, no more and no fewer, and no file failed to compile. In 8 the linker missed something,
@@ -304,7 +304,7 @@ always with a reason:
 | Linux with GCC or Clang | tested, GCC 13, 14 and 15, Clang 18 and 21 and the versions on GitHub's `ubuntu-latest` |
 | macOS with Apple Clang | the tests pass on GitHub's `macos-latest`. Two real projects were built there for `x86_64` and `arm64` in one command, and the record was the same as from two separate builds |
 | Windows with `cl.exe` or `clang-cl` | tested on GitHub's `windows-latest` with `cl.exe` 19.52, for x64 |
-| Windows with GCC (MinGW) or Clang | the tests pass there too. Real projects were not tried |
+| Windows with GCC (MinGW) or Clang | the tests pass there too. Real projects were not tried. If GCC made rsUnbuilt itself, it cannot read folders with letters outside ASCII in their names, so make it with `cl.exe` |
 
 ## Code Base Investigator
 

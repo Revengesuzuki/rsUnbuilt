@@ -312,7 +312,7 @@ additions to `test_run` and `test_leaves_nothing`:
 
 ## The trial on Windows, 31 December 2026
 
-`spike.py` and `trial.yml` on the branch `windows` build projects with a package manager that is on the
+A script on the branch `windows` built projects with a package manager that is on the
 runner, with Ninja and `cl.exe` 19.52. The log holds numbers in the place of names, and the full
 answers are encrypted. 22 projects, 226 never-built options: 192 compile alone, 3 alarms, one of them wrong
 (C1188). The 20 plans ask for 41 jobs, 35 of them with nothing but flags, and all files compile with
@@ -392,6 +392,8 @@ or something that follows from it.
   computes. Some are out of reach on this platform and are no findings now. The
   others open when the line that computes the winner is avoided or changed.
 
+- `cl.exe` makes `.tlh` and `.tli` files for `#import` and `.ifc` files for modules and header units, also with
+  `/Zs`. `output_to` in `msvc.cpp` sends them away. `test_writers` tries the options that we know of.
 - `cl.exe` takes a zero byte for the end of the file.
 - `cl.exe` writes its messages to stdout, and with `/E` to stderr.
 - Every mark needs a `#line` behind it, and so does every `#endif`: the `#line` in a branch that is
@@ -419,9 +421,7 @@ or something that follows from it.
 3. `#if !IS_ON()`, where the source defines `IS_ON()` as 0 or 1 in two arms: `try`
    does not look for the way to the other definition. None of 69 new projects
    has it, so there is no rule for it.
-4. The next release comes after a full check that finds nothing: read everything, run the tests
-   and `tests/hostile.py`, and compare all files before and after. All three checks of 31 December
-   found mistakes. What comes in the major versions is in PLAN.md.
+4. What comes in the major versions, and what is left for 3.1, is in PLAN.md.
 
 ## Making a release
 

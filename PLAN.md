@@ -49,9 +49,8 @@ together. Then every command of the build has to compile with it. A command that
 asked from then on, so the search learns which files matter. The result is small, but nobody
 proves that it is the smallest.
 
-2.0.0: Windows and `cl.exe`. The work is on the branch `windows`. A project
-whose Windows jobs use `cl.exe` cannot get a full answer with 1.0.1: every branch that only
-those jobs build is missing from the records.
+2.0.0: Windows and `cl.exe`. A project whose Windows jobs use `cl.exe` could not get a full answer
+with 1.0.2: every branch that only those jobs build was missing from the records.
 
 Can `/E` say which branches `cl.exe` entered? We asked version 19.52 on `windows-latest` on
 31 December 2026. Not by itself. A branch with nothing but a `#define`, a macro that is empty,
@@ -63,25 +62,9 @@ that. On Linux, GCC in the place of `cl.exe` gave the same entered branches this
 `-fdirectives-only` in 8 projects, 2,714 branches and 367 commands. `clang-cl` can do what Clang
 does and needs no marks.
 
-What is left for 2.0.0:
-
-- [x] both test programs pass on `windows-latest` with `cl.exe`, `clang-cl`, GCC and Clang
-- [x] real projects on Windows, 22 of them: `record` with `cl.exe` and `clang-cl` against each other,
-      every alarm of `try` read, the files of all jobs of `plan` compiled
-- [x] both groups again with the changed program: 40 projects, 637 options, 2 alarms, both real, 63 jobs
-      without a file that fails, and nothing changed in any project
-- [x] broken, large and hostile input: `test_hostile` in `windows_tests.cpp`, and
-      `tests/hostile.py` to its end with GCC and Clang, 1,179 runs each
-- [x] `ci.yml` with macOS, the Windows job, the action on Windows and the exit codes
-- [ ] the example project with a Windows job
-- [ ] the numbers of `plan` in the README, with the jobs built. 1.0.1 and this branch on 29 Linux projects:
-      the same records and the same `try` in all, and 5 other plans, all with more branches. The
-      new program finds 46 jobs for 1,124 of 1,892 branches there, most of these jobs are not built yet
-- [ ] the 227 broken options again. 90 options of 16 projects were tried and 88 are found, 1.0.1 gives the
-      same answer for every one. 2 more are gone from their projects
-- [x] a reading of `condition`, `names`, `classify` and `report`
-- [ ] a check of everything that finds nothing. The one of 31 December found a mistake, which is corrected
-- [ ] remove `spike.py`, `spike.yml` and `trial.yml` from the branch before it is merged
+Tried on 40 projects on Windows with 637 never-built options: 2 alarms, both real, and 63 jobs without a
+file that fails. Nothing in the projects was changed. `cl.exe` also makes files when it only checks a
+file: for `#import` and for modules. They go into a folder of ours.
 
 3.0.0 is not chosen. First in line: the linker. 8 of the 36 jobs that `plan` named on Linux did not
 link. Which options need a library or one more source file, and which are broken because a
@@ -102,6 +85,14 @@ Two other ideas were measured on 31 December 2026 and dropped, with 13 projects:
   that was an `#error` that says the two do not go together.
 
 The projects are libraries in C and C++ of up to 575 files. Larger programs may be different.
+
+## Left for 3.1
+
+- The numbers of `plan` in the README are from 1.0.0. With 2.0.0 five of 29 projects get another plan, with more
+  branches. The jobs of these plans have to be built and compared again.
+- The list of 227 broken options: about half of them were tried again since 1.0.0, all with the same answer.
+- Made with GCC on Windows, the program cannot read a folder with letters outside ASCII in its name.
+- `clang-cl` 32-bit and ARM64, and `cl.exe` before 19.52, were not tried.
 
 ## Decisions
 

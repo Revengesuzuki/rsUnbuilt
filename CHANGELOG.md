@@ -23,6 +23,26 @@ Corrected, on every system:
 - When a folder of the project cannot be read, the program stops with 2 instead of working with half
   the project.
 
+Records from 1.0.0 and later can be used.
+
+## 1.0.2
+
+Update to this version if you use `try` or `plan`, or if `compile_commands.json` has rare options in it.
+
+- Some options that make a compiler write a file were not left out: dumps of GCC (`-da`),
+  `-fopt-info-all=FILE`, `-aux-info=FILE`, `-Wp,--output,FILE` and others. With one of them in a
+  command of your build, `record`, `try` or `plan` could write that file into the build folder.
+- With `-Xclang -fixit` in a command, Clang changed the source file itself. This and its like are
+  left out now too.
+- We tried every option that GCC 13 and Clang 18 name, also behind `-Wp,`, `-Xpreprocessor`, `-Xclang`,
+  `-mllvm` and `-Xarch_`.
+- With `-Xlinker` or `-Xarch_` in front of an option that is left out, the command lost its source file and
+  counted as incomplete.
+- Clang and `-imacros FILE`: the options in that file counted as names of the compiler and were missing
+  from the report. If your build has that, record it again.
+
+Other records from 1.0.0 and 1.0.1 can be used.
+
 ## 1.0.1
 
 - With `-fmodules`, Clang does not show the headers of a module, so options in them were
