@@ -5,11 +5,13 @@
 #include "condition.hpp"
 #include "json.hpp"
 #include "mirror.hpp"
+#include "msvc.hpp"
 #include "names.hpp"
 #include "preprocess.hpp"
 #include "process.hpp"
 #include "scan.hpp"
 #include "scratch.hpp"
+#include "system.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -74,25 +76,30 @@ std::string join(const Flags& f)
 
 std::string print(const CompilerError& e)
 {
-    return e.file + (e.line ? ":" + std::to_string(e.line) : "") + ": " + e.text;
+    return e.file + (e.line ? ":" + std::to_string(e.line) : "") + ": " + (e.said.empty() ? e.text : e.said);
 }
 
 bool cplusplus(const Command& c)
 {
     const std::string ext = fs::path(c.file).extension().string();
+    for (const char* a : {"-TC", "-TP"})
+        if (c.style != Style::Gnu && std::find(c.args.begin(), c.args.end(), a) != c.args.end())
+            return a[2] == 'P';
     return !(ext == ".c" || ext == ".m") || fs::path(c.args[0]).filename().string().find("++") != std::string::npos;
 }
 
-// Is there an #error in this line?
-bool error_line(const std::string& file, int line)
+std::string line_of(const std::string& file, int line)
 {
     std::ifstream in(file, std::ios::binary);
     std::string l;
     for (int n = 0; n < line; ++n)
         if (!std::getline(in, l))
-            return false;
-    return directive(l) == "error";
+            return {};
+    return l;
 }
+
+// Is there an #error in this line?
+bool error_line(const std::string& file, int line) { return directive(line_of(file, line)) == "error"; }
 
 // The errors without the lines around them. Empty when the file compiles.
 // strict: calls of undeclared functions count, newer compilers refuse them in C.
@@ -130,14 +137,34 @@ std::optional<Errors> compile(const Command& c, const Flags& flags, const std::s
 {
     std::vector<std::string> args = c.args;
     args.insert(args.end(), flags.begin(), flags.end());
-    // gcc looks for a similar name with every error, so thousands of them take minutes
-    for (const char* a : {"-fsyntax-only", "-fdiagnostics-color=never"})
-        args.push_back(a);
-    args.push_back(warnings ? "-Wfatal-errors" : "-fmax-errors=100"); // Clang has a warning about the second one
+    const bool cl = c.style == Style::Cl;
+    std::optional<Scratch> made; // files that nobody asked for
+    if (cl) { // it stops after 100 errors by itself
+        const auto to = output_to(made.emplace().dir(), args);
+        args.insert(args.end(), to.begin(), to.end());
+        args.insert(args.end(), {"-nologo", "-Zs", warnings ? "-wd4068" : "-w"});
+    } else if (c.style == Style::ClangCl) {
+        args.insert(args.begin() + 1, {"-Zs", "-clang:-fdiagnostics-color=never", "-clang:-fdiagnostics-format=clang", warnings ? "-Wfatal-errors" : "-clang:-ferror-limit=100"});
+    } else {
+        // gcc looks for a similar name with every error, so thousands of them take minutes
+        args.insert(args.end(), {"-fsyntax-only", "-fdiagnostics-color=never", warnings ? "-Wfatal-errors" : "-fmax-errors=100"}); // Clang has a warning about the last one
+    }
     if (warnings)
         args.insert(args.end(), c.warnings.begin(), c.warnings.end());
-    if (strict || !warnings)
+    if (cl && strict)
+        args.push_back("-we4013");
+    else if (!cl && (strict || !warnings))
         args.push_back(strict ? "-Werror=implicit-function-declaration" : "-w");
+    // one message, in the form of GCC
+    auto read = [&](std::string l, CompilerError& e) {
+        if (!cl)
+            return parse_error(l, e);
+        if (!parse_error(gnu_place(l), e))
+            return false;
+        e.said = e.text;
+        e.text = gnu_words(e.text, line_of(real_path(c, e.file), e.line));
+        return true;
+    };
     auto place = [&](const std::string& f) {
         std::string s = real_path(c, f);
         return s.rfind(root + "/", 0) == 0 ? s.substr(root.size() + 1) : s;
@@ -149,7 +176,7 @@ std::optional<Errors> compile(const Command& c, const Flags& flags, const std::s
     auto enough = [&](const std::string& text) {
         for (size_t e; (e = text.find('\n', at)) != text.npos; at = e + 1) {
             CompilerError x;
-            if (!parse_error(text.substr(at, e - at), x))
+            if (!read(text.substr(at, e - at), x))
                 continue;
             x.file = place(x.file);
             for (size_t k = 0; k < again.size(); ++k)
@@ -162,7 +189,7 @@ std::optional<Errors> compile(const Command& c, const Flags& flags, const std::s
         return stopped = all || (limit.most && found.size() >= limit.most);
     };
     const bool limited = limit.most || !again.empty();
-    ProcessResult p = run_process(args, c.dir, [](std::string_view) {}, limited ? enough : std::function<bool(const std::string&)>());
+    ProcessResult p = run_process(args, c.dir, [](std::string_view) {}, limited ? enough : std::function<bool(const std::string&)>(), cl);
     if (stopped)
         return std::nullopt;
     Errors out;
@@ -172,7 +199,12 @@ std::optional<Errors> compile(const Command& c, const Flags& flags, const std::s
     std::string first;
     for (std::string l; std::getline(in, l);) {
         CompilerError e;
-        if (parse_error(l, e)) {
+        if (!l.empty() && l.back() == '\r')
+            l.pop_back();
+        const std::string line = l;
+        if (cl)
+            l = gnu_place(l);
+        if (read(line, e)) {
             // clang leaves the word away
             if (e.text.rfind("#error", 0) != 0 && error_line(real_path(c, e.file), e.line))
                 e.text = "#error " + e.text;
@@ -181,11 +213,20 @@ std::optional<Errors> compile(const Command& c, const Flags& flags, const std::s
                 e.text.erase(w);
             out.push_back(e);
         } else if (size_t n = l.find(": note: "); n != l.npos && !out.empty()) {
+            if (std::string t = l; cl && out.back().said.starts_with("C2039") && l.find("see declaration of", n) != l.npos && parse_error(t.replace(n, 8, ": error: "), e))
+                if (const std::string there = line_of(real_path(c, e.file), e.line); there.find("namespace") != there.npos) {
+                    const std::string words = gnu_words(out.back().said, "namespace"); // 'x' is not a member of 'a::b'
+                    const size_t q = words.rfind('\'', words.size() - 2);
+                    std::string name = words.substr(q + 1, words.size() - q - 2);
+                    name.erase(0, name.rfind("::") == name.npos ? 0 : name.rfind("::") + 2);
+                    if (there.find("namespace " + name) != there.npos)
+                        out.back().text = words;
+                }
             if (l.find("previous", n) != l.npos || l.find("originally", n) != l.npos)
                 if (parse_error(l.replace(n, 8, ": error: "), e) && out.back().earlier.empty())
                     out.back().earlier = place(e.file), out.back().earlier_line = e.line;
             if ((out.back().text.find("arguments to function") != l.npos || out.back().text.find("no matching function") != l.npos)
-                && (l.find("declared here", n) != l.npos || l.find("candidate", n) != l.npos))
+                && (l.find("declared here", n) != l.npos || l.find("see declaration of", n) != l.npos || l.find("candidate", n) != l.npos))
                 if (std::string t = l; parse_error(t.replace(n, 8, ": error: "), e)) // std::min has more than one
                     out.back().declared = out.back().declared.empty() ? place(e.file) : "?";
             out.back().value |= l.rfind("<command line>:", 0) == 0; // clang: expanded from macro
@@ -194,7 +235,7 @@ std::optional<Errors> compile(const Command& c, const Flags& flags, const std::s
                     out.back().macros.emplace_back(place(e.file), e.line);
         } else if (const char* p = "<command-line>: error: "; l.rfind(p, 0) == 0) {
             out.push_back({"<command-line>", 0, l.substr(std::string_view(p).size()), {}, true, {}, {}, 0});
-        } else if (first.empty() && l.find("error") != l.npos) {
+        } else if (first.empty() && (cl ? l.find(" error ") != l.npos || l.find("fatal error") != l.npos : l.find("error") != l.npos)) {
             first = l;
         }
     }
@@ -277,7 +318,10 @@ public:
         std::unique_ptr<Base[]> bases;
         std::mutex lock;
         std::vector<std::unique_ptr<Mirror>> mirrors;
+        std::unique_ptr<Mirror> marked; // cl.exe reads this copy when it preprocesses
         std::unordered_map<std::string, Errors> answers; // by command, switches and changed lines; options often ask the same
+
+        Command to_read(size_t i) const { return marked && commands[i].style == Style::Cl ? marked->inside(commands[i]) : commands[i]; }
 
         std::string own_file(size_t i) const // relative to root, or empty
         {
@@ -394,7 +438,7 @@ public:
         const Flags flags = to_flags(s);
         for (size_t k = 0; k < which.size(); ++k) {
             if (seen.size() <= k)
-                seen.push_back(preprocess(command(which[k], copy), f_.root, f_.build, flags));
+                seen.push_back(preprocess(to_read(which[k], copy), f_.root, f_.build, flags));
             for (auto& p : g_.places)
                 if (seen_inside(seen[k].files, p, scan(p)))
                     out.places.insert(&p);
@@ -466,7 +510,7 @@ private:
         if (entered_.empty()) { // the plain way, whatever the condition says
             Settings all;
             for (auto& n : option_names())
-                all[n] = g_.off ? std::optional<long>(0) : std::optional<long>(1);
+                all[n] = g_.off ? std::optional<Value>(0) : std::optional<Value>(1);
             go(all);
         }
         if (entered_.empty()) {
@@ -829,6 +873,7 @@ private:
     using Seen = std::vector<Preprocessed>;
 
     Command command(size_t i, bool copy) const { return copy ? mirror_->inside(f_.commands[i]) : f_.commands[i]; }
+    Command to_read(size_t i, bool copy) const { return copy ? mirror_->inside(f_.commands[i]) : f_.to_read(i); }
 
     // sites: lines of which one has to be reached, or there is no need to compile
     // limit: for all commands together
@@ -840,7 +885,7 @@ private:
             const size_t i = which[k];
             const Command c = command(i, copy);
             if (seen.size() <= k)
-                seen.push_back(preprocess(c, f_.root, f_.build, flags, touches(s)));
+                seen.push_back(preprocess(to_read(i, copy), f_.root, f_.build, flags, touches(s)));
             const Preprocessed& p = seen[k];
             bool here = false;
             for (auto& pl : g_.places)
@@ -973,8 +1018,10 @@ private:
         return std::any_of(s.begin(), s.end(), [&](auto& x) {
             if (from_project_.count(x.first))
                 return true;
-            if (x.second)
-                return false;
+            if (x.second) { // cl.exe does not print the #undef of a macro that is not set
+                const auto& gone = names_.undefs(x.first);
+                return f_.marked && std::any_of(gone.begin(), gone.end(), [&](const Site& d) { return read_.count(d.file) != 0; });
+            }
             // -DX is gone, now #ifndef X, #define X comes to life
             const auto& all = names_.defines(x.first);
             return std::any_of(all.begin(), all.end(), [&](const Site& d) { return read_.count(d.file) != 0; });
@@ -1004,7 +1051,7 @@ private:
             for (int round = 0; round < 5; ++round) {
                 bool changed = false;
                 while (seen.size() < which.size())
-                    seen.push_back(preprocess(command(which[seen.size()], !where.empty()), f_.root, f_.build, flags, true));
+                    seen.push_back(preprocess(to_read(which[seen.size()], !where.empty()), f_.root, f_.build, flags, true));
                 for (const Preprocessed& p : seen) {
                     const auto bodies = bodies_of(p);
                     for (auto& [n, v] : s) {
@@ -1047,7 +1094,7 @@ private:
         return !where.empty();
     }
     std::string changes_; // what the copy holds
-    std::vector<std::pair<Site, std::pair<std::string, std::optional<long>>>> redefined_;
+    std::vector<std::pair<Site, std::pair<std::string, std::optional<Value>>>> redefined_;
 
     static bool header(const std::string& file)
     {
@@ -1084,7 +1131,7 @@ private:
         });
     }
 
-    bool redefine(const std::string& file, int line, const std::string& macro, std::optional<long> value, std::set<std::string>& where)
+    bool redefine(const std::string& file, int line, const std::string& macro, std::optional<Value> value, std::set<std::string>& where)
     {
         borrow();
         if (!mirror_->redefine(file, line, macro, value))
@@ -1131,7 +1178,7 @@ private:
                 return;
             }
         }
-        mirror_ = std::make_unique<Mirror>(f_.root, f_.build);
+        mirror_ = std::make_unique<Mirror>(f_.root, f_.build, f_.marked != nullptr);
     }
 
     void give_back()
@@ -1181,7 +1228,7 @@ private:
         Base& b = f_.bases[i];
         std::call_once(b.copied, [&] {
             mirror_->reset();
-            b.copy_works = b.copy_works || preprocess(command(i, true), f_.root, f_.build).problem.empty();
+            b.copy_works = b.copy_works || preprocess(to_read(i, true), f_.root, f_.build).problem.empty();
         });
         return b.copy_works;
     }
@@ -1282,7 +1329,7 @@ private:
     {
         const size_t q = e.text.find('\''), end = q == e.text.npos ? q : e.text.find('\'', q + 1);
         const auto it = f_.a.project.sources.find(e.file);
-        if (e.earlier.empty() || e.earlier[0] == '/' || e.earlier == e.file || end == e.text.npos || e.text.rfind("conflicting types for", 0) != 0 || it == f_.a.project.sources.end())
+        if (e.earlier.empty() || absolute_path(e.earlier) || e.earlier == e.file || end == e.text.npos || e.text.rfind("conflicting types for", 0) != 0 || it == f_.a.project.sources.end())
             return false;
         const std::vector<Site>& all = names_.definitions(e.text.substr(q + 1, end - q - 1));
         return std::any_of(all.begin(), all.end(), [&](const Site& d) { return d.file == e.file && d.line != e.line && beside(d.file, it->second, Names::branch_at(it->second, d.line)); });
@@ -1416,7 +1463,10 @@ private:
                 now = State::Foreign; // a function inside a function, only GCC has that
             else if (e.text.find("unsuitable for global register variables") != e.text.npos) // GCC takes more of them than Clang
                 now = State::Foreign;
-            else if (microsoft_line(e) || (!e.declared.empty() && e.declared[0] == '/')) // for another version of a library
+            else if (microsoft_line(e) || absolute_path(e.declared)) // for another version of a library
+                now = State::Foreign;
+            // char a[n]: cl.exe has no arrays with a length that is computed, and has two messages for them
+            else if (e.said.starts_with("C2057") && std::any_of(all.begin() + long(begin), all.begin() + long(end), [&](auto& x) { return x.file == e.file && x.line == e.line && x.said.starts_with("C2466"); }))
                 now = State::Foreign;
             else if (const std::string g = m.names.empty() || !m.owner.empty() || from_elsewhere(m.names[0]) ? std::string() : names_.generated(m.names[0]); !g.empty()) {
                 hint_ = m.names[0] + ": the build generates the names with " + g;
@@ -1800,6 +1850,7 @@ private:
 
     // __declspec(align(16)): "align" is not declared, but the line is for
     // Microsoft's compiler.
+    // The other way round, a line for GCC is no use to cl.exe.
     bool microsoft_line(const CompilerError& e)
     {
         auto it = f_.a.project.sources.find(e.file);
@@ -1807,6 +1858,10 @@ private:
             return false;
         const std::string& l = it->second.lines[size_t(e.line) - 1];
         const auto ids = identifiers(l);
+        if (!e.said.empty())
+            return std::any_of(ids.begin(), ids.end(), [&](auto& w) {
+                return (w.starts_with("__builtin_") || w == "__attribute__" || w == "__extension__" || w == "__asm__" || w == "__typeof__" || w == "typeof") && names_.defines(w).empty();
+            });
         if (std::any_of(ids.begin(), ids.end(), [&](auto& w) { return (w == "__declspec" || w == "__try" || w == "__except") && names_.defines(w).empty(); }))
             return true;
         const size_t a = l.find("__asm "); // __asm int 3, but not __asm volatile (
@@ -1910,16 +1965,19 @@ private:
     bool names_other_system() const
     {
         static const std::set<std::string> systems = {
-            "aix", "android", "cuda", "cygwin", "freebsd", "haiku", "hpux", "ios", "masm", "mingw", "msvc", "netbsd", "openbsd", "qnx", "solaris", "wince", "windows", "win32", "win64",
+            "aix", "android", "cuda", "cygwin", "freebsd", "haiku", "hpux", "ios", "netbsd", "openbsd", "qnx", "solaris", "wince",
 #ifndef __linux__
             "linux",
+#endif
+#ifndef _WIN32
+            "masm", "mingw", "msvc", "windows", "win32", "win64",
 #endif
 #ifndef __APPLE__
             "apple", "darwin", "macos", "macosx", "osx",
 #endif
         };
         for (auto& w : option_words())
-            if (systems.count(w) || w.ends_with("mfc") || w.starts_with("d3d")) // Windows has these
+            if (systems.count(w) || (!on_windows && (w.ends_with("mfc") || w.starts_with("d3d")))) // Windows has these
                 return true;
         return false;
     }
@@ -2140,7 +2198,7 @@ private:
                         continue;
                     if (asks_only(x, ids[0]) && holds({ids[0], Need::Defined, 0}, now(ids[0])) && !holds({ids[0], Need::Eq, 0}, now(ids[0]))
                         && f_.a.project.macro_kind(ids[0], f_.a.origins, false) == Kind::Option)
-                        out[ids[0]] = f_.a.project.has_default(ids[0]) ? std::optional<long>(0) : std::nullopt;
+                        out[ids[0]] = f_.a.project.has_default(ids[0]) ? std::optional<Value>(0) : std::nullopt;
                 }
             }
         return out;
@@ -2231,7 +2289,7 @@ private:
                 if (!e.earlier.empty()) {
                     without({e.earlier, e.earlier_line});
                     without({e.file, e.line}); // the option's own code may be the first one
-                    if (e.earlier[0] == '/') // a header of a library, and the #include for it
+                    if (absolute_path(e.earlier)) // a header of a library, and the #include for it
                         for (const Site& d : names_.includes(e.earlier))
                             without(d);
                 }
@@ -2334,9 +2392,13 @@ private:
         const Flags flags = to_flags(s);
         for (size_t i : chosen_) {
             const Command c = command(i, !l.where.empty());
-            if (compile(c, flags, f_.root, f_.bases[i].strict).empty())
+            const auto errors = compile(c, flags, f_.root, f_.bases[i].strict);
+            if (errors.empty())
                 continue;
-            const std::string std = cplusplus(c) ? "-std=gnu++20" : "-std=gnu17";
+            std::string std = c.style == Style::Gnu ? cplusplus(c) ? "-std=gnu++20" : "-std=gnu17" : cplusplus(c) ? "-std:c++20" : "-std:c17";
+            for (auto& e : errors) // requires at least '/std:clatest'
+                if (const size_t at = e.text.find("requires at least '/std:"); at != e.text.npos)
+                    std = "-" + e.text.substr(at + 20, e.text.find('\'', at + 20) - at - 20);
             Flags more = flags;
             more.push_back(std);
             if (!compile(c, more, f_.root, f_.bases[i].strict).empty())
@@ -2419,9 +2481,16 @@ bool try_all(const TryOptions& o, bool whole, Work& w)
     for (auto& [name, g] : r.findings)
         for (auto& p : g.places)
             wanted[p.file].push_back(&p);
-    w.facts.reset(new Trier::Facts{r, root, build, std::move(commands), {}, {}, {}, {}, {}, {}, {}, {}, {}});
+    w.facts.reset(new Trier::Facts{r, root, build, std::move(commands), {}, {}, {}, {}, {}, {}, {}, {}, {}, {}});
     Trier::Facts& facts = *w.facts;
     const size_t n = facts.commands.size();
+    try {
+        if (std::any_of(facts.commands.begin(), facts.commands.end(), [](auto& c) { return c.style == Style::Cl; }))
+            facts.marked = std::make_unique<Mirror>(root, build, true);
+    } catch (const std::exception& e) {
+        std::cerr << "rsunbuilt: cannot copy the project into the folder for temporary files: " << e.what() << "\n";
+        return false;
+    }
     facts.bases = std::make_unique<Trier::Base[]>(n);
     facts.close.resize(n);
     facts.cost.resize(n);
@@ -2429,8 +2498,7 @@ bool try_all(const TryOptions& o, bool whole, Work& w)
     facts.reads.resize(n);
     facts.problems.resize(n);
     parallel(n, o.threads, [&](size_t i) {
-        const Command& c = facts.commands[i];
-        Preprocessed p = preprocess(c, root, build, {}, true);
+        Preprocessed p = preprocess(facts.to_read(i), root, build, {}, true);
         facts.problems[i] = p.problem;
         for (auto& [f, l] : p.files)
             if (auto here = wanted.find(f); here != wanted.end()) {
@@ -2474,6 +2542,7 @@ size_t say_unusable(Work& w)
 {
     Trier::Facts& facts = *w.facts;
     w.modules.reset();
+    facts.marked.reset();
     facts.mirrors.clear(); // whoever reads the output may stop early, and that ends this program
     size_t bad = 0;
     for (size_t i = 0; i < facts.commands.size(); ++i)
@@ -2597,14 +2666,22 @@ public:
                     alone[job.ways.back()] = all.failures[0].second;
                 continue;
             }
+            // one option can shut the branch of another, in a file that was not looked at for it
+            const size_t before = witnesses_.size();
+            std::map<const Way*, std::string> closed;
+            for (auto* x : job.ways)
+                for (const Place* p : x->places)
+                    if (!all.places.count(at(p)) && !open.count(at(p))) {
+                        closed[x] = p->file + ":" + std::to_string(p->line) + ": closed when all files are looked at";
+                        witnesses_.insert(x->commands.begin(), x->commands.end());
+                    }
+            if (witnesses_.size() != before)
+                continue;
+            alone.insert(closed.begin(), closed.end()); // or the same job would come again
             for (const Place* p : all.places)
                 if (open.insert(p).second)
                     job.places.insert(p);
             job.changes = std::move(all.changes);
-            for (auto* x : job.ways) // or the same job would come again
-                for (const Place* p : x->places)
-                    if (!open.count(at(p)))
-                        alone[x] = p->file + ":" + std::to_string(p->line) + ": closed when all files are looked at";
             std::erase_if(left, [&](const Way* x) {
                 return alone.count(x) || std::all_of(x->places.begin(), x->places.end(), [&](const Place* p) { return open.count(at(p)) != 0; });
             });

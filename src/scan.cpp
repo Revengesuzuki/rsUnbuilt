@@ -15,11 +15,36 @@ bool is_word(char c)
     return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
 }
 
+// Visual Studio also saves sources in UTF-16, and cl.exe reads them.
+static std::string from_utf16(const std::string& s)
+{
+    const size_t low = s[0] == '\xFF' ? 0 : 1; // which of the two bytes
+    auto unit = [&](size_t i) { return unsigned(static_cast<unsigned char>(s[i + low])) | unsigned(static_cast<unsigned char>(s[i + 1 - low])) << 8; };
+    std::string out;
+    out.reserve(s.size() / 2 + 8);
+    for (size_t i = 0; i + 1 < s.size(); i += 2) {
+        unsigned c = unit(i);
+        if (c >= 0xD800 && c < 0xDC00 && i + 3 < s.size() && unit(i + 2) >= 0xDC00 && unit(i + 2) < 0xE000) {
+            c = 0x10000 + ((c - 0xD800) << 10) + (unit(i + 2) - 0xDC00);
+            i += 2;
+        }
+        if (c < 0x80) {
+            out += char(c);
+            continue;
+        }
+        const int more = c < 0x800 ? 1 : c < 0x10000 ? 2 : 3;
+        out += char((0xFF00 >> (more + 1) & 0xFF) | c >> 6 * more);
+        for (int k = more - 1; k >= 0; --k)
+            out += char(0x80 | (c >> 6 * k & 0x3F));
+    }
+    return out;
+}
+
 bool read_file(const std::string& path, std::string& out)
 {
     std::error_code ec;
     out.clear();
-    if (path == "/dev/null") // --baseline /dev/null
+    if (path == "/dev/null" || path == "NUL") // --baseline /dev/null
         return true;
     if (const auto t = std::filesystem::status(path, ec).type(); t == std::filesystem::file_type::character || t == std::filesystem::file_type::block)
         return false; // /dev/zero never ends
@@ -27,6 +52,8 @@ bool read_file(const std::string& path, std::string& out)
     if (!f)
         return false;
     out.assign(std::istreambuf_iterator<char>(f), {});
+    if (out.starts_with("\xFF\xFE") || out.starts_with("\xFE\xFF"))
+        out = from_utf16(out);
     return !f.bad();
 }
 
@@ -56,14 +83,18 @@ std::string source_hash(std::string_view text)
 namespace {
 
 // Blanks comments and the inside of literals, keeps every newline.
-std::string clean(std::string_view s)
+std::string clean(std::string_view s, std::vector<int>& inside)
 {
     std::string out;
     out.reserve(s.size());
     size_t i = 0;
+    int line = 1;
     auto blank = [&](size_t to, char fill) {
-        for (; i < to && i < s.size(); ++i)
+        for (; i < to && i < s.size(); ++i) {
             out += s[i] == '\n' ? '\n' : fill;
+            if (s[i] == '\n')
+                inside.push_back(++line);
+        }
     };
     while (i < s.size()) {
         char c = s[i];
@@ -72,9 +103,11 @@ std::string clean(std::string_view s)
             ++i;
         } else if (c == '/' && n == '/') {
             while (i < s.size() && s[i] != '\n') {
-                if (s[i] == '\\' && i + 1 < s.size() && s[i + 1] == '\n') {
+                const size_t end = s[i] == '\\' ? i + 1 + (i + 1 < s.size() && s[i + 1] == '\r') : s.size();
+                if (end < s.size() && s[end] == '\n') {
                     out += " \n"; // the comment goes on
-                    i += 2;
+                    inside.push_back(++line);
+                    i = end + 1;
                 } else {
                     out += ' ';
                     ++i;
@@ -96,7 +129,7 @@ std::string clean(std::string_view s)
         } else if (c == '"' || (c == '\'' && (i == 0 || !is_word(s[i - 1])))) {
             size_t e = i + 1;
             while (e < s.size() && s[e] != c && s[e] != '\n')
-                e += s[e] == '\\' && e + 1 < s.size() ? 2 : 1;
+                e += s[e] != '\\' || e + 1 >= s.size() ? 1 : s[e + 1] == '\r' && e + 2 < s.size() && s[e + 2] == '\n' ? 3 : 2;
             if (e < s.size() && s[e] == c) {
                 blank(e + 1, '"');
             } else { // a lone quote, for example in #error text
@@ -104,6 +137,7 @@ std::string clean(std::string_view s)
                 ++i;
             }
         } else {
+            line += c == '\n';
             out += c;
             ++i;
         }
@@ -186,7 +220,9 @@ std::vector<std::string> identifiers(std::string_view s)
 Scan scan_source(std::string_view text)
 {
     Scan r;
-    std::string c = clean(text);
+    if (text.starts_with("\xEF\xBB\xBF")) // the mark of UTF-8 in front of the first line
+        text.remove_prefix(3);
+    std::string c = clean(text, r.inside);
     for (size_t b = 0;;) {
         size_t e = c.find('\n', b);
         r.lines.emplace_back(c.substr(b, e == c.npos ? c.npos : e - b));

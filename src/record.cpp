@@ -3,11 +3,14 @@
 #include "record.hpp"
 #include "compdb.hpp"
 #include "json.hpp"
+#include "mirror.hpp"
 #include "preprocess.hpp"
 #include "scan.hpp"
 #include "scratch.hpp"
+#include "system.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -22,7 +25,7 @@ int run_record(const RecordOptions& o)
 {
     Scratch::clean_up_on_signals();
     std::error_code ec;
-    const std::string root = fs::canonical(o.root, ec).string();
+    const std::string root = canonical_path(o.root, ec);
     if (ec) {
         std::cerr << "rsunbuilt: no such folder: " << o.root << "\n";
         return 2;
@@ -49,6 +52,14 @@ int run_record(const RecordOptions& o)
         return 2;
     }
     const std::string build = build_folder(db.string(), root);
+    std::unique_ptr<Mirror> marked; // for cl.exe
+    try {
+        if (std::any_of(commands.begin(), commands.end(), [](auto& c) { return c.style == Style::Cl && !c.skip; }))
+            marked = std::make_unique<Mirror>(root, build, true);
+    } catch (const std::exception& e) {
+        std::cerr << "rsunbuilt: cannot copy the project into the folder for temporary files: " << e.what() << "\n";
+        return 2;
+    }
 
     Record r;
     r.job = o.job;
@@ -62,7 +73,7 @@ int run_record(const RecordOptions& o)
             r.skipped.push_back(c.file);
             return;
         }
-        Preprocessed p = preprocess(c, root, build);
+        Preprocessed p = preprocess(c.style == Style::Cl ? marked->inside(c) : c, root, build);
         std::lock_guard lock(m);
         ++r.commands;
         if (!p.problem.empty())
@@ -123,6 +134,9 @@ int run_record(const RecordOptions& o)
         std::cerr << "  " << r.failures[i].first << ": " << r.failures[i].second << "\n";
     if (std::any_of(r.failures.begin(), r.failures.end(), [](auto& f) { return f.second.find("No such file") != f.second.npos || f.second.find("no such file") != f.second.npos || f.second.find("file not found") != f.second.npos; }))
         std::cerr << "Files are missing. Build the project first if it generates them.\n";
+    const char* const folders = std::getenv("INCLUDE");
+    if (on_windows && (!folders || !*folders) && std::any_of(r.failures.begin(), r.failures.end(), [](auto& f) { return f.second.find("C1083") != f.second.npos; }))
+        std::cerr << "INCLUDE is not set. cl.exe finds its headers with it, a developer command prompt sets it.\n";
     return 2;
 }
 

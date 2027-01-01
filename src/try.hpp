@@ -28,6 +28,7 @@ struct CompilerError {
     std::string declared; // file of the function that is called with too many or too few arguments
     std::vector<std::pair<std::string, int>> macros; // Clang: where the macros in that line are defined
     int earlier_line = 0;
+    std::string said{};  // the text as cl.exe wrote it
     bool handed = false; // what does not fit goes to a macro that is empty without the option
 };
 bool parse_error(const std::string& line, CompilerError& e);

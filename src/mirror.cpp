@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Revengesuzuki
 #include "mirror.hpp"
+#include "msvc.hpp"
 #include "scan.hpp"
+#include "system.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <filesystem>
 #include <fstream>
+#include <set>
 
 namespace fs = std::filesystem;
 
-Mirror::Mirror(const std::string& root, const std::string& build)
+Mirror::Mirror(const std::string& root, const std::string& build, bool marks) : root_(root), build_(build), marks_(marks)
 {
     // a build folder inside the project is copied with it
     if (!build.empty() && build.rfind(root + "/", 0) != 0) {
@@ -23,6 +27,41 @@ Mirror::Mirror(const std::string& root, const std::string& build)
     }
     for (auto& [from, to] : folders_)
         copy(from, to);
+    if (marks_)
+        std::ofstream(folder_.dir() + "/rsunbuilt-empty.h");
+}
+
+// Can this file hold an #if? Any name can be included, so its size decides.
+static bool may_have_branches(const std::string& file)
+{
+    static const std::set<std::string> others = {".o", ".obj", ".a", ".lib", ".so", ".dll", ".exe", ".pdb", ".ilk", ".pch", ".gch", ".ifc", ".png", ".jpg", ".zip", ".gz", ".json"};
+    std::error_code ec;
+    const auto size = fs::file_size(file, ec);
+    return !ec && size > 0 && size < (16u << 20) && !others.count(fs::path(file).extension().string());
+}
+
+bool Mirror::put(const std::string& original, const std::string& text) const
+{
+    const std::string copy = twin(original);
+    fs::remove(copy); // the link, or an earlier change
+    std::ofstream out(copy, std::ios::binary);
+    // the files of a build folder are not judged
+    const bool ours = marks_ && original.starts_with(root_ + "/") && (build_.empty() || !original.starts_with(build_ + "/"));
+    out << (ours ? with_marks(text, original.substr(root_.size() + 1)) : text);
+    out.close();
+    return bool(out);
+}
+
+void Mirror::put_back(const std::string& original) const
+{
+    std::string text;
+    if (marks_ && may_have_branches(original) && read_file(original, text) && text.find("#") != text.npos) {
+        put(original, text);
+        return;
+    }
+    const std::string copy = twin(original);
+    fs::remove(copy);
+    link_or_copy(original, copy);
 }
 
 void Mirror::copy(const std::string& from, const std::string& to) const
@@ -31,19 +70,27 @@ void Mirror::copy(const std::string& from, const std::string& to) const
     std::error_code ec;
     auto it = fs::recursive_directory_iterator(from, fs::directory_options::skip_permission_denied, ec);
     for (; !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
-        const std::string p = it->path().string();
+        const std::string p = slashes(it->path());
         const std::string twin = to + p.substr(from.size());
-        if (it->is_directory(ec) && !it->is_symlink(ec)) {
+        const bool link = is_link(it->path());
+        if (link)
+            it.disable_recursion_pending();
+        if (it->is_directory(ec) && !link) {
             // no compiler reads .git, and the project may hold the folder for temporary files
             if (it->path().filename() == ".git" || p == folder_.dir())
                 it.disable_recursion_pending();
             else
                 fs::create_directory(twin);
         } else {
-            const fs::path target = fs::canonical(p, ec);
+            const std::string target = canonical_path(p, ec);
             if (!ec) { // a link to something else in the project leads to its copy
-                const std::string there = it->is_symlink() ? this->twin(target.string()) : std::string();
-                fs::create_symlink(there.empty() ? target.string() : there, twin);
+                const std::string there = link ? this->twin(target) : std::string();
+                if (!there.empty())
+                    link_or_copy(there, twin);
+                else if (it->is_regular_file(ec) && !link)
+                    put_back(p);
+                else
+                    link_or_copy(target, twin);
             }
             ec.clear();
         }
@@ -58,15 +105,19 @@ std::string Mirror::twin(const std::string& path) const
     return {};
 }
 
-bool Mirror::redefine(const std::string& file, int line, const std::string& macro, std::optional<long> value)
+bool Mirror::redefine(const std::string& file, int line, const std::string& macro, std::optional<Value> value)
 {
     const std::string copy = twin(file);
     std::string text;
-    if (copy.empty() || line < 1 || !read_file(copy, text))
+    if (copy.empty() || line < 1)
+        return false;
+    if (const auto x = changed_.find(file); x != changed_.end())
+        text = x->second;
+    else if (!read_file(file, text))
         return false;
     // behind a linked folder is no copy but the file itself
     std::error_code ec;
-    if (const std::string folder = fs::canonical(fs::path(copy).parent_path(), ec).string(); ec || (folder + "/").rfind(folder_.dir() + "/", 0) != 0)
+    if (const std::string folder = canonical_path(fs::path(copy).parent_path(), ec); ec || (folder + "/").rfind(folder_.dir() + "/", 0) != 0)
         return false;
     size_t b = 0;
     for (int n = 1; n < line && b != text.npos; ++n)
@@ -98,34 +149,32 @@ bool Mirror::redefine(const std::string& file, int line, const std::string& macr
     else
         now += std::string(size_t(more), '\n');
     text.replace(b, e - b, now);
-    fs::remove(copy); // the link, or an earlier change
-    std::ofstream out(copy, std::ios::binary);
-    out << text;
-    out.close();
-    if (std::find(changed_.begin(), changed_.end(), file) == changed_.end())
-        changed_.push_back(file);
-    return bool(out);
+    const bool done = put(file, text);
+    changed_[file] = std::move(text);
+    return done;
 }
 
 void Mirror::reset()
 {
-    for (auto& f : changed_) {
-        const std::string copy = twin(f);
-        fs::remove(copy);
-        fs::create_symlink(f, copy);
-    }
+    for (auto& [f, text] : changed_)
+        put_back(f);
     changed_.clear();
 }
 
 Command Mirror::inside(const Command& c) const
 {
     Command r = c;
+    auto same = [](char a, char b) { // A:\B is a:/b on Windows
+        if (!on_windows)
+            return a == b;
+        return (a == '\\' ? '/' : std::tolower(static_cast<unsigned char>(a))) == (b == '\\' ? '/' : std::tolower(static_cast<unsigned char>(b)));
+    };
     auto move = [&](std::string& s) {
         for (size_t i = 0; i < s.size();) {
             size_t n = 0;
             for (auto& [from, to] : folders_) {
                 const size_t end = i + from.size();
-                if (s.compare(i, from.size(), from) == 0 && (end == s.size() || !(is_word(s[end]) || s[end] == '-' || s[end] == '.'))) {
+                if (end <= s.size() && std::equal(from.begin(), from.end(), s.begin() + long(i), same) && (end == s.size() || !(is_word(s[end]) || s[end] == '-' || s[end] == '.'))) {
                     s.replace(i, from.size(), to);
                     n = to.size();
                     break;
@@ -140,5 +189,7 @@ Command Mirror::inside(const Command& c) const
     for (size_t i = 1; i < r.args.size(); ++i) // the compiler stays where it is
         move(r.args[i]);
     r.copied = folders_;
+    if (marks_)
+        r.empty = folder_.dir() + "/rsunbuilt-empty.h";
     return r;
 }
