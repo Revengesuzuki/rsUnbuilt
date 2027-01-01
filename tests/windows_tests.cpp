@@ -465,11 +465,26 @@ static void test_interrupted()
     WaitForSingleObject(child.hProcess, 20000);
     CHECK(!compilers());
     CHECK(folders(true) >= 1); // the copy, and that of a command that still runs
-    fs::create_directories(temp.dir / "rsunbuilt-abcdef"); // not ours, there is no lock file
+    fs::create_directories(temp.dir / "rsunbuilt-abcdef"); // there is no lock file yet, another run may be about to make one
+    fs::create_directories(temp.dir / "rsunbuilt-abcdeg/keep"); // old, but not empty
+    fs::create_directories(temp.dir / "rsunbuilt-abcdeh"); // and this one is left over
+    for (const char* n : {"rsunbuilt-abcdeg", "rsunbuilt-abcdeh"}) {
+        const HANDLE h = CreateFileW((temp.dir / n).c_str(), FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+        const FILETIME then{0, 30000000}; // the year 2010
+        CHECK(SetFileTime(h, nullptr, nullptr, &then));
+        CloseHandle(h);
+    }
     database(b, {"a.c"}, "", "cl");
     CHECK(b.run({"record", "--job", "one", "-p", "build"}).code == 0);
     CHECK(fs::exists(temp.dir / "rsunbuilt-abcdef"));
+    CHECK(fs::exists(temp.dir / "rsunbuilt-abcdeg/keep") && !fs::exists(temp.dir / "rsunbuilt-abcdeh"));
     fs::remove(temp.dir / "rsunbuilt-abcdef");
+    fs::remove_all(temp.dir / "rsunbuilt-abcdeg");
+    // the end can come between a folder and its lock file; such an empty one goes away after an hour
+    std::error_code ec;
+    for (auto& e : fs::directory_iterator(temp.dir))
+        if (fs::is_empty(e.path(), ec))
+            fs::remove(e.path(), ec);
     CHECK(folders(false) == 0);
     set_environment_variable("TEMP", old);
     set_environment_variable("TMP", old);
@@ -578,9 +593,7 @@ int main(int argc, char** argv)
         test_try(compiler);
         test_leaves_nothing(compiler);
     }
-#ifdef _MSC_VER // without the manifest such a name cannot be read, see PLAN.md
-    test_marks("cl", " \xc3\xbc\xc4\x9f");
-#endif
+    test_marks("cl", " \xc3\xbc\xc4\x9f"); // the manifest makes such a name possible
     test_planted();
     test_hostile();
     test_interrupted();
