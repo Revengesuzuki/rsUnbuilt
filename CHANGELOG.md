@@ -13,6 +13,12 @@ Answers that were wrong:
   code, and then the option was often not reported. The same for a condition with a comment over two lines.
 - `try`, `plan` and `since` in a project whose folder is also a part of another path in the commands, for
   example `/src` and `-I/usr/src/inc`: the other path was changed too, and the option ended under `NOT TRIED`.
+- With Clang, the lines behind a literal `R"(...)"` of more than one line: Clang counts its lines twice when it
+  prints them, so a branch further down could count as entered although it was not, and the other way round.
+  A `#define` inside such a literal counted as one.
+- With GCC, `/* text */ #if A` with more than a few lines up to the `#endif` counted as entered.
+  `/* text */ #define A` was overlooked.
+- `case'"'` and `case'/*'` without a space, and `L'"'`: the quote inside started a text or a comment.
 - `#define THING_MAX THING` counted as a definition of `THING`.
 - A `/*` in a text or behind `//`, in the line that `try` changes, took the lines below it away.
 - `# 12 "file"`, the short form of `#line`, was overlooked.

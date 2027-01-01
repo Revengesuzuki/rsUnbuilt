@@ -109,7 +109,11 @@ Windows, and `cl.exe` was not tried with this test.
 
 3.1.0, 1 January 2027: corrections only, found in the list for 3.1, in the README and by reading all of the source once. There were no
 issues on GitHub. The CHANGELOG has them. The test for the correction in 3.0.2 stood among those that Windows leaves out, so
-only `tests/hostile.py` had shown it there. It runs on Windows now. On ten projects with GCC 13 the answers of `report` and `try` are those of 3.0.2, but
+only `tests/hostile.py` had shown it there. It runs on Windows now. The program was also
+compared with what the compilers print: about 15,000 random sources with comments, literals and conditions over several lines, GCC 13 and
+Clang 18. As many branches have to be entered as `-E` shows. With 3.0.2 a sixth to a third of these sources differed. Now one
+does, where a comment of two lines ends in front of a `#define` behind a literal.
+On ten projects with GCC 13 the answers of `report` and `try` are those of 3.0.2, but
 for two with conditions over more than one line, which have one more option each.
 
 ## Limits
@@ -120,6 +124,7 @@ Nothing new is planned. These would be new features, or need machines and time t
   It could configure the older version again, but that runs the build system of the project.
 - `since` asks one option after the other, and was not tried on real projects with `cl.exe`.
 - A file that was renamed and changed by more than half counts as new.
+- `%:if`, another way to write `#if`, is not read.
 - On macOS the system keeps a report of its own when a compiler crashes, in the folder of the user.
 - On Windows, when a run is ended by force, an empty folder of ours can stay in the folder for temporary files. A run
   that starts an hour later or more removes it.
