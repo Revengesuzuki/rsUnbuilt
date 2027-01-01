@@ -1581,6 +1581,103 @@ static void test_left_behind()
     CHECK(fs::exists(b.dir / "tmp/rsunbuilt-abcdef/keep") && fs::exists(b.dir / "tmp/rsunbuilt-abcdeg/.rsunbuilt-lock"));
 }
 
+// The commit that broke an option, in a repository that is only read.
+static void test_since()
+{
+    Sandbox b;
+    std::error_code ec;
+    const fs::path repo = b.dir / "repo";
+    int day = 10;
+    auto git = [&](std::vector<std::string> args) {
+        args.insert(args.begin(), {"git", "-c", "user.name=a", "-c", "user.email=a@b.c", "-c", "core.autocrlf=false", "-c", "commit.gpgsign=false"});
+        std::string out;
+        const auto r = run_process(args, slashes(repo), [&](std::string_view s) { out += s; });
+        if (r.status != 0)
+            std::cerr << args[9] << ": " << r.errors;
+        CHECK(r.status == 0);
+        return out;
+    };
+    auto commit = [&](const std::string& text) {
+        const std::string date = "2020-01-" + std::to_string(day++) + "T12:00:00 +0000";
+        set_environment_variable("GIT_COMMITTER_DATE", date);
+        git({"add", "-A"});
+        git({"commit", "-q", "--allow-empty", "-m", text, "--date", date});
+        return git({"rev-parse", "HEAD"}).substr(0, 12);
+    };
+    fs::create_directories(repo);
+    git({"init", "-q", "-b", "main", "."});
+    b.write("repo/.gitignore", "build/\n");
+    b.write("repo/p.h", "struct packet { int size; };\n");
+    const std::string a = "#include \"p.h\"\n#include \"made.h\"\nint f(struct packet* p)\n{\n#ifdef WITH_TRACE\n    return p->size;\n#endif\n    return p != 0;\n}\n";
+    b.write("repo/old.c", a);
+    commit("first");
+    git({"mv", "old.c", "a.c"});
+    commit("rename the file");
+    git({"checkout", "-q", "-b", "side"});
+    b.write("repo/p.h", "struct packet { int length; };\n");
+    const std::string guilty = commit("call it length");
+    b.write("repo/other.txt", "x");
+    commit("something else");
+    git({"checkout", "-q", "main"});
+    b.write("repo/more.txt", "x");
+    commit("on main");
+    set_environment_variable("GIT_COMMITTER_DATE", "2020-01-20T12:00:00 +0000");
+    git({"merge", "-q", "--no-ff", "-m", "merge side", "side"});
+    day = 21;
+    b.write("repo/a.c", a + "#ifdef WITH_NEW\nint g(struct packet* p) { return p->weight; }\n#endif\n");
+    const std::string added = commit("add WITH_NEW");
+    b.write("repo/a.c", a + "#ifdef WITH_NEW\nint g(struct packet* p) { return p->weight; }\n#endif\nint last;\n");
+    commit("last");
+    b.write("repo/build/made.h", "int made;\n");
+    b.write("repo/build/compile_commands.json", "[{\"directory\": " + json_quote(slashes(repo / "build")) + ", \"file\": \"../a.c\", \"command\": " + json_quote(std::string(CXX) + " -x c -I. -c ../a.c -o a.o") + "}]");
+    // programs of the repository that must not start
+    for (const char* hook : {"post-index-change", "post-checkout", "reference-transaction"}) {
+        b.write(std::string("repo/.git/hooks/") + hook, "#!/bin/sh\necho x >> " + slashes(b.dir) + "/hook-ran\n");
+        fs::permissions(repo / ".git/hooks" / hook, fs::perms::owner_all);
+    }
+    git({"status"});
+    fs::remove(b.dir / "hook-ran", ec);
+
+    std::map<std::string, std::string> before, after;
+    auto all = [&] {
+        std::map<std::string, std::string> out;
+        for (auto& e : fs::recursive_directory_iterator(repo))
+            if (std::string text; e.is_regular_file() && read_file(slashes(e.path()), text))
+                out[slashes(e.path())] = text;
+        return out;
+    };
+    const std::string root = slashes(repo), build = slashes(repo / "build"), record = slashes(b.dir / "one.rsu.json");
+    CHECK(b.run({"record", "--job", "one", "-p", build, "--root", root, "-o", record}).code == 0);
+    before = all();
+    auto r = b.run({"since", record, "-p", build, "--root", root});
+    after = all();
+    CHECK(before == after);
+    CHECK(!fs::exists(b.dir / "hook-ran"));
+    CHECK(r.code == 1);
+    CHECK(r.has("broke with " + guilty + " of 2020-01-12\n    call it length"));
+    CHECK(r.has("came with " + added + " of 2020-01-21 and did not compile then"));
+    CHECK(r.has("2 options do not compile when switched on alone, 1 of them did before"));
+    if (!r.has(guilty) || !r.has(added))
+        std::cerr << r.text;
+
+    // broken by something that is not committed
+    b.write("repo/p.h", "struct packet { int length, weight; };\n");
+    commit("weight");
+    b.write("repo/p.h", "struct packet { int length; };\n");
+    r = b.run({"since", record, "-p", build, "--root", root, "--option", "WITH_NEW"});
+    CHECK(r.code == 1 && r.has("not in the last commit"));
+
+    // a clone without the older commits
+    b.write("repo/.git/shallow", git({"rev-parse", "HEAD"}));
+    r = b.run({"since", record, "-p", build, "--root", root, "--option", "WITH_TRACE"});
+    CHECK(r.code == 1 && r.has("broken at least since") && r.has("fetch-depth"));
+
+    fs::rename(repo / ".git", b.dir / "gone", ec);
+    r = b.run({"since", record, "-p", build, "--root", root});
+    CHECK(r.code == 2 && r.has("cannot read the history"));
+    remove_environment_variable("GIT_COMMITTER_DATE");
+}
+
 int main()
 {
     test_json();
@@ -1610,6 +1707,7 @@ int main()
     test_next_to_the_option();
     test_made_by_the_build();
     test_last_resort();
+    test_since();
 #ifndef _WIN32 // these need a shell, windows_tests.cpp has its own
     test_hostile();
     test_links();

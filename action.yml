@@ -4,25 +4,25 @@ author: Revengesuzuki
 
 inputs:
   command:
-    description: record in every build job, then report, try or plan in one job after them
+    description: record in every build job, then report, try, plan or since in one job after them. since needs actions/checkout with fetch-depth 0
     required: true
   job:
     description: "record: a name that no other job uses"
     default: ""
   build:
-    description: "record, try, plan: folder with compile_commands.json"
+    description: "record, try, plan, since: folder with compile_commands.json"
     default: build
   root:
     description: folder of the project inside the checkout
     default: .
   records:
-    description: "report, try, plan: folder for the downloaded records"
+    description: "report, try, plan, since: folder for the downloaded records"
     default: rsunbuilt-records
   expect:
-    description: "report, try, plan: number of jobs, or their names separated by commas"
+    description: "report, try, plan, since: number of jobs, or their names separated by commas"
     default: ""
   allow:
-    description: "report, try, plan: allow list, default .rsunbuilt-allow"
+    description: "report, try, plan, since: allow list, default .rsunbuilt-allow"
     default: ""
   baseline:
     description: "report: accepted findings, default .rsunbuilt-baseline"
@@ -110,16 +110,16 @@ runs:
         path: rsunbuilt-records/${{ inputs.job }}.rsu.json
 
     - name: Download the records
-      if: inputs.command == 'report' || inputs.command == 'try' || inputs.command == 'plan'
+      if: contains(fromJSON('["report", "try", "plan", "since"]'), inputs.command)
       uses: actions/download-artifact@v8
       with:
         pattern: rsunbuilt-*
         path: ${{ inputs.records }}
         merge-multiple: true
 
-    - name: Report, try or plan
+    - name: Report, try, plan or since
       id: run
-      if: inputs.command == 'report' || inputs.command == 'try' || inputs.command == 'plan'
+      if: contains(fromJSON('["report", "try", "plan", "since"]'), inputs.command)
       shell: bash
       env:
         COMMAND: ${{ inputs.command }}
@@ -159,8 +159,8 @@ runs:
         exit $code
 
     - name: Unknown command
-      if: ${{ !contains(fromJSON('["record", "report", "try", "plan"]'), inputs.command) }}
+      if: ${{ !contains(fromJSON('["record", "report", "try", "plan", "since"]'), inputs.command) }}
       shell: bash
       run: |
-        echo "::error::command must be record, report, try or plan"
+        echo "::error::command must be record, report, try, plan or since"
         exit 2

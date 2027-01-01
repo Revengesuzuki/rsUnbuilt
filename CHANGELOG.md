@@ -3,6 +3,16 @@
 The notes of the versions before 0.12.1 are on the
 [release page](https://github.com/Revengesuzuki/rsUnbuilt/releases).
 
+## 3.0.0
+
+New: `rsunbuilt since`. `try` names the options that do not compile, `since` names the commit that
+broke each of them. It writes older versions of the project into the folder for temporary files,
+compiles the same file with the same switches there, and halves the distance until it has the last version that
+compiles and the first that does not. It follows renamed files and looks into merges. When
+the older versions do not go with the build folder of today, it says how far it got. The repository is only read.
+
+Records from 1.0.0 and later can be used.
+
 ## 2.0.0
 
 New: Windows, with `cl.exe` and `clang-cl`. `record`, `report`, `try` and `plan` and the action work

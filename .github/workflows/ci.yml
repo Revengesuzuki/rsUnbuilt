@@ -104,6 +104,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          fetch-depth: 0 # since asks the history
       - run: cmake -S tests/demo -B build-demo -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
       - uses: ./
         with: { command: record, job: demo, build: build-demo, root: tests/demo }
@@ -119,11 +120,16 @@ jobs:
         uses: ./
         continue-on-error: true
         with: { command: try, root: tests/demo, build: build-demo }
+      - id: since
+        uses: ./
+        continue-on-error: true
+        with: { command: since, root: tests/demo, build: build-demo }
       - run: |
           echo "found ${{ steps.found.outputs.exit-code }} ${{ steps.found.outcome }}"
           echo "missing ${{ steps.missing.outputs.exit-code }} ${{ steps.missing.outcome }}"
           echo "try ${{ steps.try.outputs.exit-code }} ${{ steps.try.outcome }}"
-          test "${{ steps.found.outputs.exit-code }}${{ steps.missing.outputs.exit-code }}${{ steps.try.outputs.exit-code }}" = 121
+          test "${{ steps.found.outputs.exit-code }}${{ steps.missing.outputs.exit-code }}${{ steps.try.outputs.exit-code }}${{ steps.since.outputs.exit-code }}" = 1211
           test "${{ steps.found.outcome }}" = failure
           test "${{ steps.missing.outcome }}" = failure
           test "${{ steps.try.outcome }}" = failure
+          test "${{ steps.since.outcome }}" = failure

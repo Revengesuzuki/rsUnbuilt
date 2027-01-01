@@ -31,6 +31,7 @@ Code 2 wins over code 1. A missing job may be the one that builds the option.
 |-------|------|
 | done | `record`, `report`, allow list, GitHub Action, GCC and Clang |
 | done | `try`: switch a never-built option on and show the errors inside its own branches |
+| done | `plan`, Windows with `cl.exe`, `since` |
 | 7 January 2027 | the major versions below, as far as they pass the checks |
 
 ## Versions
@@ -66,16 +67,22 @@ Tried on 40 projects on Windows with 637 never-built options: 2 alarms, both rea
 file that fails. Nothing in the projects was changed. `cl.exe` also makes files when it only checks a
 file: for `#import` and for modules. They go into a folder of ours.
 
-3.0.0 is not chosen. First in line: the linker. 8 of the 36 jobs that `plan` named on Linux did not
+3.0.0: `since`. Which commit broke the option? `try` ends with a list of options that do not compile, and the
+next question is whether to repair them or to delete them. A commit that renamed a member two years ago is easy to
+follow. An option that never compiled is a candidate for the bin. Nobody finds that out by hand, because
+`git bisect` needs a build for each step. One file with one switch is enough here, and that takes
+a second. First trial on 1 January 2027, 12 projects with 17 alarms: 3 broke later, 9 came broken, for 5 the older
+versions do not go with the build folder of today.
+
+Other ideas for 3.0.0 were measured and dropped. The linker: 8 of the 36 jobs that `plan` named on Linux did not
 link. Which options need a library or one more source file, and which are broken because a
 function was never written? Nobody sees that before the link. To be measured first: how many of the
 missing names the project defines in a file that the build leaves out, how many a library has, and
 how many nobody has. If the last group is small, this is no major version.
 First numbers, 10 projects and 14 jobs with nothing but flags: the linker missed two names, both in
-a file of the project that the build leaves out. None was in the last group. That is too little, so
-another feature is likely.
+a file of the project that the build leaves out. None was in the last group. That is too little.
 
-Two other ideas were measured on 31 December 2026 and dropped, with 13 projects:
+Two more, on 31 December 2026 with 13 projects:
 
 - CMake options that have the same value in every job, and the source files that are never
   compiled because of that. We switched each of 135 options by itself. 122 could be configured, and
@@ -87,6 +94,11 @@ Two other ideas were measured on 31 December 2026 and dropped, with 13 projects:
 The projects are libraries in C and C++ of up to 575 files. Larger programs may be different.
 
 ## Left for 3.1
+
+- `since` gives up when the generated headers of today have other names or macros than the older sources ask for.
+  It could configure the older version again, but that runs the build system of the project.
+- `since` was not tried on real projects with `cl.exe`, and it asks one option after the other.
+- A file that was renamed and changed by more than half counts as new.
 
 - The numbers of `plan` in the README are from 1.0.0. With 2.0.0 five of 29 projects get another plan, with more
   branches. The jobs of these plans have to be built and compared again.
