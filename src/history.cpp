@@ -34,14 +34,15 @@ std::string first_line(const std::string& s)
 
 } // namespace
 
-// No hooks, no fetching, no lock in the repository. Nothing is written but our own index and our own copy of the files.
+// No hooks, no filters, no fetching, no lock in the repository. Nothing is written but our own index and our own copy of the files.
 bool History::git(const std::vector<std::string>& args, std::string& out) const
 {
     std::vector<std::string> all = {"git", "--no-pager", "--no-optional-locks", "--literal-pathspecs"};
     for (const std::string& c : {"core.hooksPath=" + own_->dir() + "/no-hooks", std::string("core.fsmonitor=false"), std::string("core.sparseCheckout=false"), std::string("core.splitIndex=false"),
                                  std::string("core.untrackedCache=false"), std::string("core.quotePath=false"), std::string("submodule.recurse=false"), std::string("protocol.allow=never"), std::string("gc.auto=0"),
-                                 std::string("log.showSignature=false"), std::string("log.follow=false"), std::string("filter.lfs.smudge="), std::string("filter.lfs.process="),
-                                 std::string("filter.lfs.required=false"), std::string("color.ui=false")})
+                                 std::string("log.showSignature=false"), std::string("log.follow=false"), std::string("color.ui=false")})
+        all.insert(all.end(), {"-c", c});
+    for (const std::string& c : off_)
         all.insert(all.end(), {"-c", c});
     if (!dir_.empty())
         all.push_back("--git-dir=" + dir_);
@@ -58,6 +59,7 @@ History::History(const std::string& root, const std::string& build) : top_(root)
     for (const char* n : {"GIT_DIR", "GIT_WORK_TREE", "GIT_PREFIX", "GIT_EXTERNAL_DIFF", "GIT_NAMESPACE"}) // set inside a hook
         remove_environment_variable(n);
     set_environment_variable("GIT_NO_LAZY_FETCH", "1");
+    set_environment_variable("GIT_ALLOW_PROTOCOL", "none"); // older versions of git do not know the one above
     set_environment_variable("GIT_TERMINAL_PROMPT", "0");
     index_ = own_->dir() + "/index";
     std::string out;
@@ -81,6 +83,7 @@ History::History(const std::string& root, const std::string& build) : top_(root)
     if (!git({"ls-files", "-z", "--others"}, others) || !git({"ls-files", "-z", "--stage"}, modules))
         throw std::runtime_error(first_line(others + modules));
     dir_ = dir;
+    switch_off_programs();
     mirror_ = std::make_unique<Mirror>(top_, build, Mirror::Empty{});
     for (std::string f : split(others, '\0')) {
         if (!f.empty() && f.back() == '/') // a repository in this one
@@ -93,6 +96,27 @@ History::History(const std::string& root, const std::string& build) : top_(root)
 }
 
 History::~History() = default;
+
+// Filters and hooks can have any name in the configuration, so each is switched off by its own.
+void History::switch_off_programs()
+{
+    std::string out;
+    if (!git({"config", "--list", "--name-only", "-z"}, out))
+        throw std::runtime_error(first_line(out));
+    std::set<std::string> names;
+    for (const std::string& key : split(out, '\0'))
+        if (key.rfind("filter.", 0) == 0 || key.rfind("hook.", 0) == 0)
+            names.insert(key.substr(0, key.rfind('.')));
+    for (const std::string& n : names) {
+        if (n.find('=') != n.npos) // -c would take it for the end of the name
+            throw std::runtime_error("the git configuration has a filter or hook with = in its name: " + n);
+        if (n.rfind("hook.", 0) == 0)
+            off_.push_back(n + ".enabled=false");
+        else
+            for (const char* what : {".smudge=", ".clean=", ".process=", ".required=false"})
+                off_.push_back(n + what);
+    }
+}
 
 std::vector<Commit> History::log(std::vector<std::string> args, const std::set<std::string>& files) const
 {
