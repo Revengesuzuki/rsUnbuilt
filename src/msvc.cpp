@@ -125,7 +125,7 @@ std::vector<std::string> plain_cl_args(const std::vector<std::string>& in, std::
                 // the name can be the next argument
                 const bool next = a == p && (starts(a, "-sourceDep") || starts(a, "-scanDep") || starts(a, "-ifcOutput") || starts(a, "-sarifOutput") || a == "-Fo" || a == "-Fd" || a == "-Fe" || a == "-Fp" || a == "-experimental:log")
                     && i + 1 < in.size() && !in[i + 1].empty() && in[i + 1][0] != '-' && in[i + 1][0] != '/';
-                if ((a == "-sourceDependencies:directives" || a == "-Fo:" || a == "-Fd:" || a == "-Fe:" || a == "-Fp:") || next)
+                if ((a == "-sourceDependencies:directives" || a == "-Fo:" || a == "-Fd:" || a == "-Fe:" || a == "-Fp:" || a == "-analyze:log") || next)
                     ++i;
                 drop = true;
                 break;
