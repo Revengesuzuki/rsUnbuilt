@@ -101,12 +101,22 @@ that the configuration names, and with a git that does not know `GIT_NO_LAZY_FET
 other groups nothing was changed by a run either. One source takes longer with Clang than the test allows,
 and 3.0.0 is as slow there, see below. `tests/hostile.py` was not run on macOS or Windows.
 
+3.0.2, 1 January 2027: `tests/hostile.py` ran on macOS with Apple's Clang 21 and on Windows with GCC 15 for the first time, both with
+git 2.56. It found that `try`, `plan` and `since` read the project instead of the copy on Windows with GCC and full paths. That is
+corrected. With 3.0.2 no run changed a file of the project on either system. 6 of 1,550 runs on macOS and 2 of 1,497 on Windows
+still do not end as they should, all of them are in the list below. What limits memory, open files or writing was left out on
+Windows, and `cl.exe` was not tried with this test.
+
 ## Left for 3.1
 
 - `since` gives up when the generated headers of today have other names or macros than the older sources ask for.
   It could configure the older version again, but that runs the build system of the project.
 - `since` was not tried on real projects with `cl.exe`, and it asks one option after the other.
 - A file that was renamed and changed by more than half counts as new.
+- On macOS `report --allow` and `--baseline` take a folder for an empty list. On Linux that ends with 2. Nothing is hidden by it.
+- On Windows a record that names a folder, or a file such as `/etc/passwd`, ends `report` with 0 when nothing else is in it.
+  On Linux that is 2. `record` writes no such names.
+- When Apple's Clang crashes on a source, it leaves its own report in the folder for temporary files.
 - On Windows, when `record` is ended by force, an empty folder of ours can stay in the folder for temporary files:
   `test_interrupted` failed once for that in a CI run and passed in the next with the same commit.
 - `try` with Clang takes more than three minutes for one string with 100,000 times `/*`. Clang alone takes no second.
@@ -123,7 +133,9 @@ and 3.0.0 is as slow there, see below. `tests/hostile.py` was not run on macOS o
 - Linux and macOS are the targets, and Windows from 2.0.0.
 - On Windows a compiler is searched for in `PATH` only, never in the current folder, and it has to
   be an `.exe`. The current folder is one of the project. No DLL is taken from there either.
-- Where Windows does not allow links, files up to 16 MiB are copied. A hard link would be faster, but
+- On Windows the sources in the copy of a project are copies too. GCC there takes the real path of a file when it is
+  shorter, and would read the project instead. Other files are links, and where Windows does not allow
+  links, files up to 16 MiB are copied. A hard link would be faster, but
   a program that writes to it changes the project.
 - Only options that a person can switch are findings. Branches that depend on
   the platform, the compiler or a library version are counted and can be

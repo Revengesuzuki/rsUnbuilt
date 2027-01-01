@@ -3,6 +3,13 @@
 The notes of the versions before 0.12.1 are on the
 [release page](https://github.com/Revengesuzuki/rsUnbuilt/releases).
 
+## 3.0.2
+
+Corrected: on Windows with GCC (MinGW), `try`, `plan` and `since` could not change an option that a header of the
+project sets, when `compile_commands.json` has full paths, as CMake writes them. They said `NOT TRIED`. GCC
+follows a link to the real file there when its name is shorter, so it read the project and not
+the copy. The sources in the copy are files of their own on Windows now. `cl.exe` and Clang were not affected.
+
 ## 3.0.1
 
 Corrected, in `since` only:

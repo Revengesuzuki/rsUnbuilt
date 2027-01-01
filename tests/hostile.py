@@ -5,12 +5,18 @@
 #
 # Gives the program broken, huge and hostile input. It may end with 0, 1 or 2 and may
 # write the record it was asked for. Everything else in the folder has to stay as it was.
-# CC picks the compiler.
-import tempfile, os, sys, json, subprocess, shutil, hashlib, random, signal, time, resource
+# CC picks the compiler. On Windows that has to be GCC or Clang, what Windows does not have is left out.
+import tempfile, os, sys, json, subprocess, shutil, hashlib, random, signal, stat, time
+
+try:
+    import resource
+except ImportError:  # Windows
+    resource = None
 
 T = os.path.abspath(sys.argv[1])
 flt = sys.argv[2] if len(sys.argv) > 2 else ""
-W = os.path.join(tempfile.mkdtemp(prefix="rsu-hostile-"), "w")
+WINDOWS = os.name == "nt"
+W = os.path.realpath(tempfile.mkdtemp(prefix="rsu-hostile-")).replace("\\", "/") + "/w"
 bad = 0
 n = 0
 said = ""  # by the last run
@@ -29,11 +35,40 @@ int main(void) { return 0; }
 CONF = "#define LEVEL 1\n#undef WITH_TRACE\n"
 
 
+def open(path, mode="r", builtin=open):  # the same bytes on every system
+    return builtin(path, mode) if "b" in mode else builtin(path, mode, encoding="utf-8", newline="")
+
+
+def remove(path):  # git makes its files read-only, and Windows keeps those
+    if os.path.isdir(path) and not os.path.islink(path):
+        for r, ds, fs in os.walk(path):
+            for f in ds + fs:
+                if not os.path.islink(f"{r}/{f}"):
+                    os.chmod(f"{r}/{f}", 0o700)
+        shutil.rmtree(path)
+    elif os.path.lexists(path):
+        if WINDOWS and not os.path.islink(path):
+            os.chmod(path, 0o700)
+        os.rmdir(path) if WINDOWS and os.path.islink(path) and os.path.isdir(path) else os.remove(path)
+
+
+def writable(path, yes):
+    for r, ds, fs in os.walk(path):
+        for f in [r] + [f"{r}/{f}" for f in fs]:
+            if not os.path.islink(f):
+                m = stat.S_IMODE(os.stat(f).st_mode)
+                os.chmod(f, m | 0o200 if yes else m & 0o555)
+
+
+def environment():
+    return dict(os.environ, TMPDIR=f"{W}/tmp", **({"TEMP": f"{W}/tmp", "TMP": f"{W}/tmp"} if WINDOWS else {}))
+
+
 def tree(d):
     o = {}
     for r, ds, fs in os.walk(d):
         for f in fs + ds:
-            p = os.path.join(r, f)
+            p = os.path.join(r, f).replace("\\", "/")
             o[p] = (
                 os.readlink(p)
                 if os.path.islink(p)
@@ -47,7 +82,7 @@ def tree(d):
 
 
 def fresh():
-    shutil.rmtree(W, ignore_errors=True)
+    remove(W)
     for d in ("proj/src", "proj/build", "out", "tmp", "outside", "rec"):
         os.makedirs(f"{W}/{d}")
     open(f"{W}/proj/src/net.c", "w").write(SRC)
@@ -60,18 +95,29 @@ def db(x, raw=None):
     open(f"{W}/proj/build/compile_commands.json", "wb").write(raw if raw is not None else json.dumps(x).encode())
 
 
+def address_space(size):
+    try:
+        resource.setrlimit(resource.RLIMIT_AS, (size, size))
+    except (ValueError, OSError):  # macOS has no such limit
+        pass
+
+
 def lim():
-    resource.setrlimit(resource.RLIMIT_AS, (4 << 30, 4 << 30))
+    address_space(4 << 30)
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
 
 def run(name, args, want=None, secs=60, extra=(), pre=lim):
     global bad, n, said
+    if WINDOWS:
+        if pre is not lim:
+            return print("left out on Windows:", name)
+        pre = None
     n += 1
     a = tree(W)
     t = time.time()
     try:
-        p = subprocess.run([T] + args, cwd=f"{W}/proj", capture_output=True, timeout=secs, env=dict(os.environ, TMPDIR=f"{W}/tmp"), preexec_fn=pre)
+        p = subprocess.run([T] + args, cwd=f"{W}/proj", capture_output=True, timeout=secs, env=environment(), preexec_fn=pre)
         rc = p.returncode
         out = (p.stdout + p.stderr).decode(errors="replace")
     except subprocess.TimeoutExpired:
@@ -80,6 +126,7 @@ def run(name, args, want=None, secs=60, extra=(), pre=lim):
     said = out
     b = tree(W)
     ch = [k for k in set(a) | set(b) if a.get(k) != b.get(k) and k != f"{W}/out/r.rsu.json"]
+    ch = [k for k in ch if k in b or not k.startswith(f"{W}/tmp/rsunbuilt-")]  # what a run that was ended by force had left is taken away
     ok = rc in (0, 1, 2) and not ch and (want is None or rc == want)
     bad += not ok
     if not ok or os.environ.get("V"):
@@ -97,7 +144,7 @@ def run(name, args, want=None, secs=60, extra=(), pre=lim):
             out[-300:].replace("\n", " ~ "),
         )
     if args[:1] == ["try"]:
-        run(name + ", plan", ["plan"] + args[1:], None, secs * 2, pre=pre)
+        run(name + ", plan", ["plan"] + args[1:], None, secs * 2, pre=pre or lim)
     return rc
 
 
@@ -169,7 +216,8 @@ def database():
         open(B + "/empty.rsp", "w")
         open(B + "/self.rsp", "w").write("@self.rsp @self.rsp")
         open(B + "/bomb.rsp", "w").write(" ".join(["@bomb.rsp"] * 12))
-        os.mkfifo(B + "/pipe")
+        if not WINDOWS:
+            os.mkfifo(B + "/pipe")
         db([v])
         rc = run("entry " + k, REC, secs=40)
         if os.path.exists(f"{W}/out/r.rsu.json"):
@@ -541,7 +589,7 @@ def outputs():
     run("nothing can be written, record", REC, 2, pre=small)
 
     def mem():
-        resource.setrlimit(resource.RLIMIT_AS, (60 << 20, 60 << 20))
+        address_space(60 << 20)
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
     fresh()
@@ -556,8 +604,8 @@ DATE = "2020-01-02T12:00:00 +0000"
 
 
 def git(*args, inp=None, where=None):
-    e = dict(os.environ, GIT_AUTHOR_DATE=DATE, GIT_COMMITTER_DATE=DATE, GIT_CONFIG_NOSYSTEM="1", HOME=f"{W}/rec")
-    a = ["git", "-c", "user.name=a", "-c", "user.email=a@b.c", "-c", "commit.gpgsign=false"] + list(args)
+    e = dict(os.environ, GIT_AUTHOR_DATE=DATE, GIT_COMMITTER_DATE=DATE, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=f"{W}/rec/none", HOME=f"{W}/rec")
+    a = ["git", "-c", "user.name=a", "-c", "user.email=a@b.c", "-c", "commit.gpgsign=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false"] + list(args)
     return subprocess.run(a, cwd=where or f"{W}/proj", env=e, input=inp, check=True, capture_output=True).stdout.decode(errors="replace").strip()
 
 
@@ -580,7 +628,7 @@ def repository(first=None):
     for f in ("src/conf.h", "src/pack.h", "src/net.c"):  # a link of the first commit becomes a file again
         text = open(f"{P}/{f}").read() if os.path.exists(f"{P}/{f}") else ""
         if os.path.islink(f"{P}/{f}"):
-            os.remove(f"{P}/{f}")
+            remove(f"{P}/{f}")
             open(f"{P}/{f}", "w").write(text)
     open(P + "/src/pack.h", "w").write("struct packet { int length; };\n")
     commit("call it length")
@@ -600,12 +648,20 @@ def evil():
 def left_running():
     # programs that still work in our folder for temporary files
     out = []
-    for d in os.listdir("/proc") if os.path.isdir("/proc") else []:
-        try:
-            if d.isdigit() and int(d) != os.getpid() and f"TMPDIR={W}/tmp".encode() in open(f"/proc/{d}/environ", "rb").read():
-                out.append(d)
-        except OSError:
-            pass
+    if os.path.isdir("/proc"):
+        for d in os.listdir("/proc"):
+            try:
+                if d.isdigit() and int(d) != os.getpid() and f"TMPDIR={W}/tmp".encode() in open(f"/proc/{d}/environ", "rb").read():
+                    out.append(d)
+            except OSError:
+                pass
+        return out
+    # here the command line has to do: the program itself, or one with our folder in it
+    ask = ["powershell", "-NoProfile", "-Command", "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId) $($_.CommandLine)\" }"] if WINDOWS else ["ps", "-axww", "-o", "pid=,command="]
+    for l in subprocess.run(ask, capture_output=True).stdout.decode(errors="replace").replace("\\", "/").splitlines():
+        pid, _, line = l.strip().partition(" ")
+        if pid != str(os.getpid()) and (W in line or T.replace("\\", "/") + " since" in line or T.replace("\\", "/") + '" since' in line):
+            out.append(l)
     return out
 
 
@@ -698,7 +754,7 @@ def history():
             git("config", a, "always")
         git("config", k, "always" if k.startswith("protocol") else v)
         old = git("rev-parse", "HEAD~2:src/pack.h")
-        os.remove(f"{P}/.git/objects/{old[:2]}/{old[2:]}")
+        remove(f"{P}/.git/objects/{old[:2]}/{old[2:]}")
         since("missing file, " + url.replace(W, ""), None, None)
 
     # links that lead out of the project
@@ -706,7 +762,7 @@ def history():
 
     def link(name, to):
         def f(P):
-            shutil.rmtree(f"{P}/{name}") if os.path.isdir(f"{P}/{name}") else os.path.lexists(f"{P}/{name}") and os.remove(f"{P}/{name}")
+            remove(f"{P}/{name}")
             os.symlink(to, f"{P}/{name}")
 
         return f
@@ -732,11 +788,11 @@ def history():
             open(f"{P}/{name}/precious.h", "w").write("int from_the_commit;\n")
 
         repository(folder)
-        shutil.rmtree(f"{P}/{name}")
+        remove(f"{P}/{name}")
         commit("gone")
         os.symlink(out, f"{P}/{name}")
         since("folder that is a link today, " + name)
-        os.remove(f"{P}/{name}")
+        remove(f"{P}/{name}")
         os.symlink("../outside", f"{P}/{name}")
         commit("now a link")
         since("folder that became a link, " + name)
@@ -781,6 +837,8 @@ def history():
         git("symbolic-ref", "HEAD", "refs/heads/" + b)
         since("branch " + b, 1, None)
     for f in ("-o", "--output=x", "a\nb", "a\tb", 'q"q', "$(evil)", ":(glob)**", "!x", "\u00e9\u4e2d", "a b", "%s%n", "@x", "x" * 250):
+        if WINDOWS and (set(f) & set('\n\t":*?<>|') or len(f) > 200):
+            continue
         repository()
         for d in ("", "src/"):
             open(f"{P}/{d}{f}.h", "w").write("struct packet { int size; };\n")
@@ -794,10 +852,11 @@ def history():
         commit("\x1b[31m::error::")
         run("since, record again", REC, None)
         since("file " + f[:20].replace("\n", "|"), None, None)
-    repository()
-    open(os.fsencode(P) + b"/src/\xff\xfe.h", "w").write("x")
-    commit("not UTF-8")
-    since("file that is not UTF-8")
+    if sys.platform == "linux":  # the others have no such names
+        repository()
+        open(os.fsencode(P) + b"/src/\xff\xfe.h", "w").write("x")
+        commit("not UTF-8")
+        since("file that is not UTF-8")
 
     # started by a hook, or by a user with a changed environment
     for k, v in {"GIT_DIR": ".git", "GIT_WORK_TREE": out, "GIT_INDEX_FILE": P + "/.git/index", "GIT_PREFIX": "src/", "GIT_EXTERNAL_DIFF": f"{W}/rec/evil", "GIT_PAGER": f"{W}/rec/evil", "GIT_SSH_COMMAND": f"{W}/rec/evil", "GIT_LITERAL_PATHSPECS": "0"}.items():
@@ -814,7 +873,7 @@ def history():
         for how in ("gone", "garbage"):
             repository()
             x = f"{P}/.git/{f}"
-            shutil.rmtree(x) if os.path.isdir(x) else os.remove(x)
+            remove(x)
             if how == "garbage":
                 open(x, "wb").write(b"\0\xff garbage\n" * 50)
             since(f"{f} {how}", None, None)
@@ -827,9 +886,9 @@ def history():
 
     # nothing can be written there
     repository()
-    subprocess.run(["chmod", "-R", "a-w", P], check=True)
+    writable(P, False)
     since("read-only project")
-    subprocess.run(["chmod", "-R", "u+w", P], check=True)
+    writable(P, True)
     os.chmod(f"{W}/tmp", 0o500)
     since("tmp readonly", None, None)
     os.chmod(f"{W}/tmp", 0o700)
@@ -846,7 +905,7 @@ def history():
     since("few files", None, None, pre=few)
 
     # stopped in the middle
-    for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGKILL):
+    for s in (signal.CTRL_BREAK_EVENT, signal.SIGTERM) if WINDOWS else (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGKILL):  # SIGTERM ends a program by force on Windows
         repository()
         for i in range(12):
             interrupted(s, 0.01 + i * 0.04)
@@ -857,7 +916,7 @@ def interrupted(s, after):
     global bad, n
     n += 1
     a = tree(W)
-    p = subprocess.Popen([T] + SINCE, cwd=f"{W}/proj", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=dict(os.environ, TMPDIR=f"{W}/tmp"))
+    p = subprocess.Popen([T] + SINCE, cwd=f"{W}/proj", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=environment(), creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if WINDOWS else 0)
     time.sleep(after)
     p.send_signal(s)
     p.wait(20)
@@ -867,7 +926,7 @@ def interrupted(s, after):
         time.sleep(0.05)
     b = tree(W)
     ch = [k for k in set(a) | set(b) if a.get(k) != b.get(k)]
-    if s == signal.SIGKILL:  # the folder stays until the next run, which takes it away
+    if s == (signal.SIGTERM if WINDOWS else signal.SIGKILL):  # the folder stays until the next run, which takes it away
         ch = [k for k in ch if not k.startswith(f"{W}/tmp/rsunbuilt-")]
     if ch or left_running():
         bad += 1
@@ -878,5 +937,5 @@ for f in cases:
     if flt in f.__name__:
         f()
         print(f.__name__, "done", n, "runs", bad, "bad", flush=True)
-shutil.rmtree(os.path.dirname(W), ignore_errors=True)
+remove(os.path.dirname(W))
 sys.exit(bad > 0)

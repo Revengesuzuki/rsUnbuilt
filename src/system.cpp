@@ -23,6 +23,12 @@ bool absolute_path(std::string_view p) { return !p.empty() && p[0] == '/'; }
 
 void link_or_copy(const std::string& target, const std::string& link) { fs::create_symlink(target, link); }
 
+bool copy_file(const std::string& from, const std::string& to)
+{
+    std::error_code ec;
+    return fs::copy_file(from, to, ec);
+}
+
 bool is_link(const fs::path& p)
 {
     std::error_code ec;
@@ -101,6 +107,15 @@ bool absolute_path(std::string_view p)
     return (p.size() > 2 && p[1] == ':' && slash(p[2])) || (p.size() > 1 && slash(p[0]) && slash(p[1]));
 }
 
+bool copy_file(const std::string& from, const std::string& to)
+{
+    std::error_code ec;
+    fs::copy_file(from, to, ec);
+    if (!ec) // or the copy could not be removed
+        SetFileAttributesW(fs::path(to).c_str(), FILE_ATTRIBUTE_NORMAL);
+    return !ec;
+}
+
 void link_or_copy(const std::string& target, const std::string& link)
 {
     const fs::path from(target), to(link);
@@ -117,11 +132,8 @@ void link_or_copy(const std::string& target, const std::string& link)
     if (folder)
         throw std::runtime_error("cannot make a link to the folder " + target + ", Windows allows links in its developer mode");
     // No source file is that large. What a build leaves behind can be.
-    if (fs::file_size(from, ec) > (16u << 20) || ec)
-        return;
-    fs::copy_file(from, to, ec);
-    if (!ec) // or the copy could not be removed
-        SetFileAttributesW(to.c_str(), FILE_ATTRIBUTE_NORMAL);
+    if (fs::file_size(from, ec) <= (16u << 20) && !ec)
+        copy_file(target, link);
 }
 
 bool is_link(const fs::path& p)

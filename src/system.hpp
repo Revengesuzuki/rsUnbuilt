@@ -30,6 +30,7 @@ bool absolute_path(std::string_view p);
 // A symbolic link, or a copy where Windows does not allow links.
 extern bool links_allowed; // for the tests
 void link_or_copy(const std::string& target, const std::string& link);
+bool copy_file(const std::string& from, const std::string& to);
 
 // A symbolic link, and on Windows also a junction.
 bool is_link(const std::filesystem::path& p);

@@ -1688,6 +1688,22 @@ static void test_since()
     remove_environment_variable("GIT_COMMITTER_DATE");
 }
 
+// As CMake writes it. GCC on Windows goes from a link to the real file when its name is
+// shorter, and that of the project is shorter than that of the copy.
+static void test_full_names()
+{
+    Sandbox b;
+    b.write("conf.h", "#undef OPT\n#undef DEEP\n");
+    b.write("sub/b.h", "#include \"../conf.h\"\n#ifdef DEEP\nint deep = nothing;\n#endif\n");
+    b.write("a.c", "#include \"sub/b.h\"\n#ifdef OPT\nint x = nothing;\n#endif\nint y;\n");
+    one_command(b, {CXX, "-x", "c", "-c", slashes(b.dir / "a.c")});
+    CHECK(b.run({"record", "--job", "one", "-p", "build"}).code == 0);
+    const auto o = b.run({"try", "one.rsu.json", "-p", "build"});
+    CHECK(o.code == 1 && o.has("OPT  (-DOPT in a copy of conf.h:1, entered 1 of 1)") && o.has("DEEP  (-DDEEP in a copy of conf.h:2, entered 1 of 1)"));
+    std::string text;
+    CHECK(read_file(slashes(b.dir / "conf.h"), text) && text == "#undef OPT\n#undef DEEP\n");
+}
+
 int main()
 {
     test_json();
@@ -1721,6 +1737,7 @@ int main()
 #ifndef _WIN32 // these need a shell, windows_tests.cpp has its own
     test_hostile();
     test_links();
+    test_full_names();
     test_plan();
     test_leaves_nothing();
     test_interrupted();
