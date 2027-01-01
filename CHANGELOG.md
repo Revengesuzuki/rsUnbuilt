@@ -3,6 +3,39 @@
 The notes of the versions before 0.12.1 are on the
 [release page](https://github.com/Revengesuzuki/rsUnbuilt/releases).
 
+## 3.1.0
+
+Corrections only. All of the source was read again for them.
+
+Answers that were wrong:
+
+- A condition that goes on in the next line (`#if A && \`, and `B` there): `B` was taken for a name of the
+  code, and then the option was often not reported. The same for a condition with a comment over two lines.
+- `try`, `plan` and `since` in a project whose folder is also a part of another path in the commands, for
+  example `/src` and `-I/usr/src/inc`: the other path was changed too, and the option ended under `NOT TRIED`.
+- `#define THING_MAX THING` counted as a definition of `THING`.
+- A `/*` in a text or behind `//`, in the line that `try` changes, took the lines below it away.
+- `# 12 "file"`, the short form of `#line`, was overlooked.
+- `check_type_size(... NAME LANGUAGE C)` and a `)` inside of quotes in a CMake file.
+- `since` could read a file with `__COUNTER__` in an `#if` as it was in another commit.
+
+Runs that ended with 0 or 1 and had no answer, and end with 2 now:
+
+- `report` when no file of the records is in the checkout, when one cannot be read, or when a record
+  names a folder as a file.
+- `try`, `plan` and `since` with a `compile_commands.json` that has no C or C++ command.
+- `--allow` and `--baseline` with a folder, on macOS. `-j 5x`.
+
+What stays behind:
+
+- The report that Clang writes when it crashes goes into a folder of ours and is removed with it.
+- Clang does not write the files any more that variables like `CC_PRINT_OPTIONS_FILE` ask for.
+- A run that is ended by force while it removes its folder leaves the lock file for last, so the next run finds the rest.
+  An empty folder without a lock file goes away after an hour.
+
+The rest: one line with 100,000 times `/*` took minutes. Made with GCC on Windows, the program reads
+folders with letters outside ASCII. `--expect 03` is 3. The action shows the exit code also when the program printed nothing.
+
 ## 3.0.2
 
 Corrected: on Windows with GCC (MinGW), `try`, `plan` and `since` could not change an option that a header of the

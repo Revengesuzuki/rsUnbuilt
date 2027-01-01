@@ -104,27 +104,28 @@ and 3.0.0 is as slow there, see below. `tests/hostile.py` was not run on macOS o
 3.0.2, 1 January 2027: `tests/hostile.py` ran on macOS with Apple's Clang 21 and on Windows with GCC 15 for the first time, both with
 git 2.56. It found that `try`, `plan` and `since` read the project instead of the copy on Windows with GCC and full paths. That is
 corrected. With 3.0.2 no run changed a file of the project on either system. 6 of 1,550 runs on macOS and 2 of 1,497 on Windows
-still do not end as they should, all of them are in the list below. What limits memory, open files or writing was left out on
+still do not end as they should, all of them corrected in 3.1.0. What limits memory, open files or writing was left out on
 Windows, and `cl.exe` was not tried with this test.
 
-## Left for 3.1
+3.1.0, 1 January 2027: corrections only, found in the list for 3.1, in the README and by reading all of the source once. There were no
+issues on GitHub. The CHANGELOG has them. The test for the correction in 3.0.2 stood among those that Windows leaves out, so
+only `tests/hostile.py` had shown it there. It runs on Windows now. On ten projects with GCC 13 the answers of `report` and `try` are those of 3.0.2, but
+for two with conditions over more than one line, which have one more option each.
+
+## Limits
+
+Nothing new is planned. These would be new features, or need machines and time that nobody has given them:
 
 - `since` gives up when the generated headers of today have other names or macros than the older sources ask for.
   It could configure the older version again, but that runs the build system of the project.
-- `since` was not tried on real projects with `cl.exe`, and it asks one option after the other.
+- `since` asks one option after the other, and was not tried on real projects with `cl.exe`.
 - A file that was renamed and changed by more than half counts as new.
-- On macOS `report --allow` and `--baseline` take a folder for an empty list. On Linux that ends with 2. Nothing is hidden by it.
-- On Windows a record that names a folder, or a file such as `/etc/passwd`, ends `report` with 0 when nothing else is in it.
-  On Linux that is 2. `record` writes no such names.
-- When Apple's Clang crashes on a source, it leaves its own report in the folder for temporary files.
-- On Windows, when `record` is ended by force, an empty folder of ours can stay in the folder for temporary files:
-  `test_interrupted` failed once for that in a CI run and passed in the next with the same commit.
-- `try` with Clang takes more than three minutes for one string with 100,000 times `/*`. Clang alone takes no second.
-
+- On macOS the system keeps a report of its own when a compiler crashes, in the folder of the user.
+- On Windows, when a run is ended by force, an empty folder of ours can stay in the folder for temporary files. A run
+  that starts an hour later or more removes it.
 - The numbers of `plan` in the README are from 1.0.0. With 2.0.0 five of 29 projects get another plan, with more
-  branches. The jobs of these plans have to be built and compared again.
+  branches. The jobs of these plans were not built and compared again.
 - The list of 227 broken options: about half of them were tried again since 1.0.0, all with the same answer.
-- Made with GCC on Windows, the program cannot read a folder with letters outside ASCII in its name.
 - `clang-cl` 32-bit and ARM64, and `cl.exe` before 19.52, were not tried.
 
 ## Decisions

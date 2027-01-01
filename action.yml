@@ -155,7 +155,7 @@ runs:
           echo "jobs=$jobs" >> "$GITHUB_OUTPUT"
         fi
         cat "$RUNNER_TEMP/rsunbuilt.txt"
-        { echo '```'; grep -v '^::' "$RUNNER_TEMP/rsunbuilt.txt" | sed 's/```/` ` `/g'; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+        { echo '```'; { grep -v '^::' "$RUNNER_TEMP/rsunbuilt.txt" || true; } | sed 's/```/` ` `/g'; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
         exit $code
 
     - name: Unknown command
