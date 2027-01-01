@@ -5,7 +5,15 @@ The notes of the versions before 0.12.1 are on the
 
 ## 3.0.1
 
-Corrections in `since`. The list is in the notes of the release.
+Corrected, in `since` only:
+
+- Filters in the git configuration ran while an older version was written, apart from those of Git LFS. Such
+  a program can write anywhere. All of them are switched off now, and so are hooks that the configuration
+  names, which newer versions of git know.
+- With a git that does not know `GIT_NO_LAZY_FETCH`, a partial clone could fetch a missing file, and for
+  that start the program that its configuration names. No protocol is allowed any more.
+
+A filter or hook with `=` in its name cannot be switched off. `since` says so and ends with 2.
 
 ## 3.0.0
 

@@ -93,12 +93,23 @@ Two more, on 31 December 2026 with 13 projects:
 
 The projects are libraries in C and C++ of up to 575 files. Larger programs may be different.
 
+3.0.1, 1 January 2027: `tests/hostile.py` covers `since` now: a repository that cannot be written, links that lead
+out of it, hooks, filters and other programs in its configuration, odd names of branches and files, broken
+repositories, and a run that is stopped in the middle. 3.0.0 failed it. It ran filters, with git 2.56 it ran hooks
+that the configuration names, and with a git that does not know `GIT_NO_LAZY_FETCH` it could fetch. With 3.0.1 the
+`since` group finds nothing with GCC 13 and Clang 18 on Linux with git 2.43, and with GCC 13 and git 2.56. In the
+other groups nothing was changed by a run either. One source takes longer with Clang than the test allows,
+and 3.0.0 is as slow there, see below. `tests/hostile.py` was not run on macOS or Windows.
+
 ## Left for 3.1
 
 - `since` gives up when the generated headers of today have other names or macros than the older sources ask for.
   It could configure the older version again, but that runs the build system of the project.
 - `since` was not tried on real projects with `cl.exe`, and it asks one option after the other.
 - A file that was renamed and changed by more than half counts as new.
+- On Windows, when `record` is ended by force, an empty folder of ours can stay in the folder for temporary files:
+  `test_interrupted` failed once for that in a CI run and passed in the next with the same commit.
+- `try` with Clang takes more than three minutes for one string with 100,000 times `/*`. Clang alone takes no second.
 
 - The numbers of `plan` in the README are from 1.0.0. With 2.0.0 five of 29 projects get another plan, with more
   branches. The jobs of these plans have to be built and compared again.

@@ -6,7 +6,8 @@
   definitions in the text of the project, `src/mirror.*` is the changeable copy.
   Only `try` uses these three.
 - `src/history.*` has git write older versions of the project into a copy, `Search` in `try.cpp` halves the
-  distance. What git does not know is linked from today.
+  distance. What git does not know is linked from today. `History::switch_off_programs` asks for the names
+  of all filters and hooks in the configuration, because git has no switch for all of them.
 - `src/scratch.*` makes the folders for temporary files and removes them.
 - `src/screen.*` stands between the program and the terminal, `src/process.*` starts and stops compilers.
 - `src/msvc.*` is what is different about `cl.exe`, `src/system.*` what is different about Windows.
