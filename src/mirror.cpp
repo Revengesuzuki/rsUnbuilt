@@ -15,6 +15,24 @@ namespace fs = std::filesystem;
 
 Mirror::Mirror(const std::string& root, const std::string& build, bool marks) : root_(root), build_(build), marks_(marks)
 {
+    lay_out();
+    for (auto& [from, to] : folders_)
+        copy(from, to);
+    if (marks_)
+        std::ofstream(folder_.dir() + "/rsunbuilt-empty.h");
+}
+
+Mirror::Mirror(const std::string& root, const std::string& build, Empty) : root_(root), build_(build)
+{
+    lay_out();
+    fs::create_directories(folders_.back().second);
+    if (folders_.size() > 1)
+        copy(folders_[0].first, folders_[0].second);
+}
+
+void Mirror::lay_out()
+{
+    const std::string &root = root_, &build = build_;
     // a build folder inside the project is copied with it
     if (!build.empty() && build.rfind(root + "/", 0) != 0) {
         // side by side as they are, commands may lead from one to the other with ../
@@ -25,10 +43,41 @@ Mirror::Mirror(const std::string& root, const std::string& build, bool marks) : 
     } else {
         folders_.emplace_back(root, folder_.dir() + "/root");
     }
-    for (auto& [from, to] : folders_)
-        copy(from, to);
-    if (marks_)
-        std::ofstream(folder_.dir() + "/rsunbuilt-empty.h");
+}
+
+bool Mirror::stays_here(const std::string& copy) const
+{
+    std::error_code ec;
+    const std::string folder = canonical_path(fs::path(copy).parent_path(), ec);
+    return !ec && (folder + "/").rfind(folder_.dir() + "/", 0) == 0;
+}
+
+void Mirror::bring(const std::string& original) const
+{
+    const std::string to = twin(original);
+    std::error_code ec;
+    if (to.empty())
+        return;
+    fs::create_directories(fs::path(to).parent_path(), ec);
+    if (ec || !stays_here(to) || fs::exists(fs::symlink_status(to, ec)))
+        return;
+    if (fs::is_directory(original, ec) && !is_link(original))
+        copy(original, to);
+    else if (const std::string target = canonical_path(original, ec); !ec)
+        link_or_copy(target, to);
+}
+
+bool Mirror::write(const std::string& original, const std::string& text) const
+{
+    const std::string to = twin(original);
+    std::error_code ec;
+    if (to.empty() || !stays_here(to) || fs::is_directory(fs::symlink_status(to, ec)))
+        return false;
+    fs::remove(to, ec);
+    std::ofstream out(to, std::ios::binary);
+    out << text;
+    out.close();
+    return bool(out);
 }
 
 // Can this file hold an #if? Any name can be included, so its size decides.
@@ -116,8 +165,7 @@ bool Mirror::redefine(const std::string& file, int line, const std::string& macr
     else if (!read_file(file, text))
         return false;
     // behind a linked folder is no copy but the file itself
-    std::error_code ec;
-    if (const std::string folder = canonical_path(fs::path(copy).parent_path(), ec); ec || (folder + "/").rfind(folder_.dir() + "/", 0) != 0)
+    if (!stays_here(copy))
         return false;
     size_t b = 0;
     for (int n = 1; n < line && b != text.npos; ++n)

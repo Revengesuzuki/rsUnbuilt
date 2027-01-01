@@ -3,6 +3,7 @@
 #include "try.hpp"
 #include "compdb.hpp"
 #include "condition.hpp"
+#include "history.hpp"
 #include "json.hpp"
 #include "mirror.hpp"
 #include "msvc.hpp"
@@ -35,11 +36,20 @@ namespace {
 enum class State { NotEntered, Compiles, Elsewhere, Foreign, Refused, NeedsMore, Unnamed, Broken };
 constexpr size_t states = 8;
 
+// What it takes to see an error again.
+struct Trace {
+    Settings settings;
+    size_t command = 0;
+    std::vector<CompilerError> errors;
+    std::vector<std::pair<Site, std::pair<std::string, std::optional<Value>>>> lines; // that had to be changed
+};
+
 struct Attempt {
     State state = State::NotEntered;
     std::string flags;
     std::vector<std::string> errors;
     size_t entered = 0;
+    Trace trace{}; // if the state is an alarm
 };
 
 // Switches that open some branches, and those compile.
@@ -1321,7 +1331,26 @@ private:
                 if (fits == (pass == 0))
                     a.errors.push_back(print(e));
             }
+        if (a.state >= State::Unnamed)
+            a.trace = trace(all, l);
         return a;
+    }
+
+    Trace trace(const Settings& s, const Look& l) const
+    {
+        Trace t{s, 0, {}, {}};
+        if (!l.where.empty())
+            t.lines = redefined_;
+        for (size_t k = 0; k < l.starts.size(); ++k) { // the command that shows the most of it
+            const size_t end = k + 1 < l.starts.size() ? l.starts[k + 1] : l.errors.size();
+            std::vector<CompilerError> here;
+            for (size_t i = l.starts[k]; i < end; ++i)
+                if (inside(g_, l.errors[i]))
+                    here.push_back(l.errors[i]);
+            if (here.size() > t.errors.size())
+                t.errors = std::move(here), t.command = chosen_[k];
+        }
+        return t;
     }
 
     // The option has a function of its own, and the header knows only the usual one.
@@ -2881,4 +2910,353 @@ int run_plan(const TryOptions& o)
         }
     }
     return planner.jobs.empty() && !left ? 0 : 1;
+}
+
+namespace {
+
+// Looks for the commit that broke an option: the last one where its code
+// compiles, and the next, where it does not.
+class Search {
+public:
+    Search(const Work& w, History& h, const Finding& g, const Trace& t)
+        : f_(*w.facts), h_(h), g_(g), t_(t), flags_(to_flags(t.settings))
+    {
+        prefix_ = f_.root == h.top() ? std::string() : f_.root.substr(h.top().size() + 1) + "/";
+        std::istringstream in(g.option);
+        for (std::string n; in >> n;)
+            if (n != "+")
+                names_.insert(n);
+        lax_ = std::none_of(t.errors.begin(), t.errors.end(), [](auto& e) { return e.text.find("implicit") != e.text.npos || e.text.find("undeclared function") != e.text.npos; });
+    }
+
+    // The answer in words.
+    std::vector<std::string> run()
+    {
+        const Commit head = h_.commit("HEAD");
+        if (const State now = check(head.id); now.is != Is::Broken)
+            return {"not in the last commit, so look at what is not committed yet" + (now.why.empty() ? "" : " (" + now.why + ")")};
+        for (auto& [f, l] : preprocess(h_.inside(f_.commands[t_.command]), f_.root, f_.build, flags_).files)
+            files_.insert(prefix_ + f);
+        for (const Place& p : g_.places)
+            files_.insert(prefix_ + p.file);
+
+        Commit bad = head;
+        State before;
+        for (int again = 0; again < 50; ++again) { // once more for each name that the file had
+            bad = oldest(h_.before(bad.id, files_), bad);
+            if (bad.parents.empty())
+                return h_.shallow() ? say("broken at least since", bad, ", this clone has no older commits. In GitHub Actions actions/checkout needs fetch-depth: 0")
+                                    : say("came with the first commit,", bad, ", and did not compile then");
+            before = check(bad.parents[0]);
+            if (before.is == Is::Broken) { // a file that is no longer read made the difference
+                bad = oldest(h_.before(bad.parents[0], {}, sound_), h_.commit(bad.parents[0]));
+                if (bad.parents.empty())
+                    continue;
+                before = check(bad.parents[0]);
+            }
+            if (before.is != Is::Absent || !renamed(bad))
+                break;
+            before = check(bad.parents[0]);
+            if (before.is != Is::Broken)
+                break;
+            bad = h_.commit(bad.parents[0]);
+        }
+        for (int depth = 0; depth < 4 && bad.parents.size() > 1 && before.is != Is::Broken; ++depth) { // which commit of the merged ones
+            if (check(bad.parents[1]).is != Is::Broken)
+                break;
+            const Commit inner = oldest(h_.before(bad.parents[1], files_, bad.parents[0]), h_.commit(bad.parents[1]));
+            if (inner.parents.empty())
+                break;
+            const State s = check(inner.parents[0]);
+            if (s.is == Is::Broken)
+                break;
+            bad = inner;
+            before = s;
+        }
+        if (before.is == Is::Works) {
+            broke = true;
+            std::vector<std::string> out = say("broke with", bad);
+            if (!before.why.empty())
+                out.push_back("before that the option adds no error, but the file has others: " + before.why);
+            return out;
+        }
+        if (before.is == Is::Absent)
+            return say("came with", bad, " and did not compile then");
+        std::vector<std::string> out = say("broken at least since", bad);
+        if (before.is == Is::Broken) // too many names, or a history that goes back and forth
+            return out;
+        out.push_back("older versions do not go with this build folder: " + before.why);
+        for (const CompilerError& e : t_.errors)
+            if (const Missing m = missing_names(e.text); !m.names.empty()) {
+                if (const Commit c = h_.took_away(bad.parents[0], m.names[0], files_); !c.id.empty())
+                    out.push_back(say("lines with " + m.names[0] + " were taken out with", c)[0]);
+                break;
+            }
+        return out;
+    }
+
+    bool broke = false; // the commit is known, and it compiled before
+
+private:
+    enum class Is { Broken, Works, Absent, Unknown };
+    struct State {
+        Is is = Is::Unknown;
+        std::string why;
+    };
+
+    static std::vector<std::string> say(const std::string& what, const Commit& c, const std::string& more = {})
+    {
+        return {what + " " + c.id.substr(0, 12) + " of " + c.date + more, "  " + c.subject};
+    }
+
+    // The oldest commit of the list that is broken and has only broken ones before it, as
+    // far as they are looked at. The newest is known to be broken. Steps that double, then halves.
+    Commit oldest(const std::vector<Commit>& all, const Commit& newest)
+    {
+        size_t lo = 0, hi = all.size(), step = 1;
+        sound_.clear();
+        if (all.empty())
+            return newest;
+        while (lo + 1 < hi) {
+            const size_t k = hi == all.size() && lo + step < hi ? lo + step : hi == all.size() ? hi - 1 : (lo + hi) / 2;
+            if (check(all[k].id).is == Is::Broken)
+                lo = k, step *= 2;
+            else
+                hi = k;
+        }
+        if (hi < all.size())
+            sound_ = all[hi].id;
+        return all[lo];
+    }
+
+    std::string then(const std::string& file) const // relative to the repository
+    {
+        const auto x = old_.find(file);
+        return x == old_.end() ? file : x->second;
+    }
+
+    // Did this commit give one of the files its name?
+    bool renamed(const Commit& c)
+    {
+        bool any = false;
+        std::set<std::string> wanted = {own_file()};
+        for (const Place& p : g_.places)
+            wanted.insert(prefix_ + p.file);
+        for (const std::string& f : wanted)
+            if (const std::string was = f.empty() ? f : h_.earlier_name(c, then(f)); !was.empty()) {
+                old_[f] = was, ++renames_;
+                files_.insert(was);
+                any = true;
+            }
+        return any;
+    }
+
+    std::string own_file() const
+    {
+        const Command& c = f_.commands[t_.command];
+        const std::string file = real_path(c, c.file);
+        return file.rfind(h_.top() + "/", 0) == 0 ? file.substr(h_.top().size() + 1) : std::string();
+    }
+
+    bool about_option(const Scan& s, const Branch& b) const
+    {
+        for (const Branch* x = &b;; x = &s.branches[size_t(x->parent)]) {
+            for (const Branch& arm : s.branches)
+                if (arm.chain == x->chain && arm.line <= x->line)
+                    for (auto& w : identifiers(arm.cond))
+                        if (names_.count(w))
+                            return true;
+            if (x->parent < 0)
+                return false;
+        }
+    }
+
+    // What was said about a commit does not change, as long as the files have the same names.
+    State check(const std::string& id)
+    {
+        const std::string key = id + std::to_string(renames_);
+        if (const auto x = known_.find(key); x != known_.end())
+            return x->second;
+        return known_[key] = look(id);
+    }
+
+    State look(const std::string& id)
+    {
+        if (!h_.go_to(id))
+            return {Is::Unknown, "git cannot write its files"};
+        std::map<std::string, Scan> scans; // by the name that the compiler's messages will have
+        auto scan = [&](const std::string& file) -> const Scan& {
+            auto [x, fresh] = scans.try_emplace(file);
+            std::string text;
+            if (fresh && read_file(h_.place(h_.top() + "/" + prefix_ + file), text))
+                x->second = scan_source(text);
+            return x->second;
+        };
+        bool there = false;
+        for (const Place& p : g_.places) {
+            const std::string was = then(prefix_ + p.file);
+            if (was.rfind(prefix_, 0) != 0)
+                continue;
+            const Scan& s = scan(was.substr(prefix_.size()));
+            there |= std::any_of(s.branches.begin(), s.branches.end(), [&](auto& b) { return about_option(s, b); });
+        }
+        const std::string own = own_file();
+        std::error_code ec;
+        if (!there || (!own.empty() && !fs::exists(h_.place(h_.top() + "/" + then(own)), ec)))
+            return {Is::Absent, {}};
+
+        const Command& today = f_.commands[t_.command];
+        Command c = h_.inside(today);
+        if (!own.empty())
+            c.file = h_.place(h_.top() + "/" + then(own));
+        if (!own.empty() && then(own) != own)
+            for (size_t i = 1; i < c.args.size(); ++i) {
+                if (real_path(today, today.args[i]) == h_.top() + "/" + own)
+                    c.args[i] = c.file;
+                else
+                    move_folder(own, then(own), c.args[i]);
+            }
+        // the older files are the real ones here, nothing may be looked up in those of today
+        c.copied.clear();
+        const std::string root = h_.place(f_.root), build = f_.build.empty() ? std::string() : h_.place(f_.build);
+        bool strict = f_.bases[t_.command].strict;
+        Errors errors = compile(c, {}, root, strict);
+        if (!errors.empty() && strict && lax_)
+            errors = compile(c, {}, root, strict = false);
+        // other errors do not matter if the compiler goes on after them
+        const Errors others = errors;
+        if (others.size() > 50 || std::any_of(others.begin(), others.end(), [](auto& e) { return e.line == 0 || asks_for_file(e.text); }))
+            return {Is::Unknown, print(errors[0])};
+
+        std::vector<std::pair<std::string, std::string>> changed;
+        const bool set = std::all_of(t_.lines.begin(), t_.lines.end(), [&](auto& x) { return change(x.first, x.second.first, x.second.second, changed); });
+        bool entered = c.style == Style::Cl; // it only says so with marks
+        if (set) {
+            errors = compile(c, flags_, root, strict);
+            std::erase_if(errors, [&](auto& e) { return std::any_of(others.begin(), others.end(), [&](auto& o) { return o.file == e.file && o.line == e.line && o.text == e.text; }); });
+            if (errors.empty() && !entered)
+                for (auto& [f, l] : preprocess(c, root, build, flags_).files) {
+                    const Scan& s = scan(f);
+                    for (const Branch& b : s.branches)
+                        entered |= std::any_of(b.own.begin(), b.own.end(), [&, &lines = l](int n) { return size_t(n) < lines.size() && lines[size_t(n)]; }) && about_option(s, b);
+                }
+        }
+        for (auto& [f, text] : changed)
+            h_.write(f, text);
+        if (!set)
+            return {Is::Unknown, "the line that sets the option is another one"};
+        if (errors.empty())
+            return entered ? State{Is::Works, others.empty() ? std::string() : print(others[0])} : State{Is::Unknown, "the same switches do not open the branch"};
+        for (const CompilerError& e : errors) {
+            if (std::any_of(t_.errors.begin(), t_.errors.end(), [&](auto& x) { return x.text == e.text; }))
+                return {Is::Broken, {}};
+            if (absolute_path(e.file) || !others.empty()) // a new error can come from the others
+                continue;
+            const Scan& s = scan(e.file);
+            if (const int b = Names::branch_at(s, e.line); b >= 0 && about_option(s, s.branches[size_t(b)]))
+                return {Is::Broken, {}};
+        }
+        return {Is::Unknown, print(errors[0])};
+    }
+
+    // highs/a/x.c was src/a/x.c, so -I/p/highs was -I/p/src
+    void move_folder(const std::string& now, const std::string& was, std::string& arg) const
+    {
+        size_t same = 0;
+        while (same < now.size() && same < was.size() && now[now.size() - same - 1] == was[was.size() - same - 1])
+            ++same;
+        const size_t cut = now.find('/', now.size() - same);
+        if (cut == now.npos || cut == 0)
+            return;
+        const std::string from = h_.place(h_.top()) + "/" + now.substr(0, cut), to = h_.place(h_.top()) + "/" + was.substr(0, was.size() - (now.size() - cut));
+        const size_t at = arg.find(from);
+        std::error_code ec;
+        if (at == arg.npos || (at + from.size() < arg.size() && arg[at + from.size()] != '/') || fs::exists(arg.substr(at), ec))
+            return;
+        arg.replace(at, from.size(), to);
+    }
+
+    // The #define that try changes, in the older file. It can stand in another line there.
+    bool change(const Site& at, const std::string& macro, std::optional<Value> value, std::vector<std::pair<std::string, std::string>>& changed) const
+    {
+        std::string file = at.file, text;
+        if (file.rfind(h_.top() + "/", 0) == 0)
+            file = h_.top() + "/" + then(file.substr(h_.top().size() + 1));
+        if (!read_file(h_.place(file), text))
+            return false;
+        size_t found = 0, b = 0, e = 0;
+        for (size_t i = 0; i < text.size();) {
+            const size_t end = std::min(text.find('\n', i), text.size());
+            std::string_view rest;
+            const std::string_view line = std::string_view(text).substr(i, end - i), d = directive(line, &rest);
+            if ((d == "define" || d == "undef") && rest.rfind(macro, 0) == 0 && (rest.size() == macro.size() || (!is_word(rest[macro.size()]) && rest[macro.size()] != '('))) {
+                if (++found > 1 || line.find('\\') != line.npos || line.find("/*") != line.npos)
+                    return false;
+                b = i, e = end;
+            }
+            i = end + 1;
+        }
+        if (!found)
+            return false;
+        changed.emplace_back(file, text);
+        text.replace(b, e - b, value ? "#define " + macro + " " + std::to_string(*value) : "");
+        return h_.write(file, text);
+    }
+
+    const Trier::Facts& f_;
+    History& h_;
+    const Finding& g_;
+    const Trace& t_;
+    const Flags flags_;
+    std::string prefix_;               // of the project in the repository
+    std::set<std::string> names_;      // of the option
+    std::set<std::string> files_;      // that the command reads, with the names that they had
+    std::map<std::string, std::string> old_; // names of files today and then
+    std::map<std::string, State> known_;
+    int renames_ = 0;
+    std::string sound_; // the commit next to the one that oldest found
+    bool lax_ = false;  // calls of unknown functions do not matter here
+};
+
+} // namespace
+
+int run_since(const TryOptions& o)
+{
+    Work w;
+    if (!try_all(o, false, w))
+        return 2;
+    const size_t bad = say_unusable(w);
+    std::unique_ptr<History> h;
+    try {
+        h = std::make_unique<History>(o.input.root, w.facts->build);
+    } catch (const std::exception& e) {
+        std::cerr << "rsunbuilt: cannot read the history of the project: " << e.what() << "\n";
+        return 2;
+    }
+    size_t alarms = 0, broke = 0;
+    for (size_t k = 0; k < w.results.size(); ++k) {
+        const Attempt& a = w.results[k].shown;
+        if (!w.results[k].commands || a.state < State::Unnamed)
+            continue;
+        ++alarms;
+        std::cout << w.r.findings[k].first << "  (" << a.flags << ")\n    " << a.errors[0] << "\n";
+        if (a.trace.errors.empty()) {
+            std::cout << "  the error is not in one place, see rsunbuilt try\n";
+            continue;
+        }
+        Search s(w, *h, w.r.findings[k].second, a.trace);
+        for (auto& l : s.run())
+            std::cout << "  " << l << "\n";
+        std::cout << std::flush;
+        broke += s.broke;
+    }
+    if (bad) {
+        std::cout << "INCOMPLETE: " << plural(bad, "command") << " could not be used\n";
+        return 2;
+    }
+    std::cout << plural(alarms, "option does", "options do") << " not compile when switched on alone";
+    if (alarms)
+        std::cout << ", " << broke << " of them did before";
+    std::cout << "\n";
+    return alarms ? 1 : 0;
 }

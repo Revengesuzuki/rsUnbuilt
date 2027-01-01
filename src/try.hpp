@@ -18,6 +18,10 @@ int run_try(const TryOptions& o);
 // builds. Each set is compiled with every command first.
 int run_plan(const TryOptions& o);
 
+// For each option that does not compile: the commit that broke it. Reads the
+// repository with git.
+int run_since(const TryOptions& o);
+
 // One "file:line:column: error: text" line, or false.
 struct CompilerError {
     std::string file;
