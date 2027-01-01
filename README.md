@@ -27,7 +27,7 @@ not entered, platform or compiler: 1
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/how-light.webp"><img width="100%" src="docs/images/art/how-dark.webp" alt="Three steps. Every CI job notes which branches it compiled. The notes are put together. What is left has never been compiled."></picture>
 
-This is version 3.0.0.
+This is version 3.0.1.
 
 ## Five commands
 
@@ -185,8 +185,8 @@ least since`, when the older versions need another build folder than the one of 
 the commit that took the missing name out of the files that it read, if there is one.
 
 It needs the whole history. In GitHub Actions give `actions/checkout` the line `fetch-depth: 0`. The
-repository is only read: git gets an index of its own, runs no hooks and fetches nothing. Filters that you
-have set up in your git configuration run as they do in a checkout.
+repository is only read: git gets an index of its own, runs no hooks or filters and fetches nothing. Files that only a
+filter can read, such as encrypted ones, stay as git keeps them, and `since` cannot compile those.
 
 We tried it on 12 projects in C and C++ with 17 broken options and histories of 1,100 to 18,000 commits.
 3 compiled once, and it found the commit that ended that. 9 did not compile when they came. For 5 it
