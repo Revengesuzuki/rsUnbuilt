@@ -1,0 +1,42 @@
+# Gives the program broken and hostile input on the two systems that are not Linux.
+# Started by hand, it takes up to an hour.
+name: Hostile input
+
+on:
+  workflow_dispatch:
+    inputs:
+      group:
+        description: a group of tests/hostile.py, all when empty
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  hostile:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, cc: clang }
+          - { os: windows-latest, cc: gcc }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF && cmake --build build --parallel --config Release
+        shell: bash
+      - shell: bash
+        env:
+          CC: ${{ matrix.cc }}
+          GROUP: ${{ inputs.group }}
+          PYTHONUTF8: 1
+          PYTHONUNBUFFERED: 1
+        run: |
+          git --version
+          "$CC" --version
+          tool=build/rsunbuilt
+          [ "$RUNNER_OS" != Windows ] || tool=build/Release/rsunbuilt.exe
+          python3 tests/hostile.py "$tool" "$GROUP"
