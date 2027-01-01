@@ -43,5 +43,5 @@ std::string source_hash(std::string_view text);
 bool may_replace(const std::string& path, std::string_view start);
 bool read_file(const std::string& path, std::string& out);
 bool is_word(char c);
-// Does the ' at i start a character? Not in 1'000, but in L'x'.
+// Does the ' at i start a character? Not in 1'000, but in L'x' and case'x'.
 bool starts_character(std::string_view s, size_t i);

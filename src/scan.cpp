@@ -19,10 +19,9 @@ bool is_word(char c)
 bool starts_character(std::string_view s, size_t i)
 {
     size_t b = i;
-    while (b > 0 && is_word(s[b - 1]))
+    while (b > 0 && i - b < 200 && (is_word(s[b - 1]) || s[b - 1] == '\'')) // no number is longer
         --b;
-    const std::string_view w = s.substr(b, i - b);
-    return w.empty() || w == "L" || w == "u" || w == "U" || w == "u8";
+    return b == i || (i - b < 200 && !std::isdigit(static_cast<unsigned char>(s[b])));
 }
 
 // Visual Studio also saves sources in UTF-16, and cl.exe reads them.

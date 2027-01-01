@@ -224,10 +224,11 @@ Command Mirror::inside(const Command& c) const
             return a == b;
         return (a == '\\' ? '/' : std::tolower(static_cast<unsigned char>(a))) == (b == '\\' ? '/' : std::tolower(static_cast<unsigned char>(b)));
     };
-    // -I/src starts with the project in /src, and -I/usr/src has it in the middle of another path
+    // -I/src starts with the project in /src, and -I/usr/src has it in the middle of another path.
+    // On Windows a whole path starts with its drive, and /ID:/src with an option.
     auto middle = [](const std::string& s, size_t at) {
-        while (at > 0 && std::string_view(" \t=,:;\"'<>|()[]{}").find(s[at - 1]) == std::string_view::npos)
-            if (--at; s[at] == '/' || (on_windows && s[at] == '\\'))
+        while (!on_windows && at > 0 && std::string_view(" \t=,:;\"'<>|()[]{}").find(s[at - 1]) == std::string_view::npos)
+            if (s[--at] == '/')
                 return true;
         return false;
     };

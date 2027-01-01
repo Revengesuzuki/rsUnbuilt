@@ -304,15 +304,13 @@ void Project::read_build_file(const std::string& rel, const std::string& text)
                 if (text[k] == '"')
                     while (++k < text.size() && text[k] != '"')
                         k += text[k] == '\\';
-                else if (is_word(text[k]))
-{
+                else if (is_word(text[k])) {
                     const std::string w = word_at(k);
                     k += w.size() - 1;
                     options |= after.count(w) != 0;
                     if (!options)
                         last = w;
-                }
-                else
+                } else
                     depth += text[k] == '(' ? 1 : text[k] == ')' ? -1 : 0;
             }
             results_.insert(last);
