@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Revengesuzuki
 #include "classify.hpp"
+#include "system.hpp"
 #include "condition.hpp"
 #include "preprocess.hpp"
 
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
+#include <stdexcept>
 #include <string_view>
 
 namespace fs = std::filesystem;
@@ -369,14 +371,14 @@ void Project::load(const std::string& root)
         const fs::path& p = it->path();
         const std::string name = p.filename().string();
         if (it->is_directory(ec)) {
-            if (name[0] == '.' || fs::exists(p / "CMakeCache.txt", ec) || fs::exists(p / ".rsunbuilt-lock", ec)) // or a copy of ours
+            if (name[0] == '.' || is_link(p) || fs::exists(p / "CMakeCache.txt", ec) || fs::exists(p / ".rsunbuilt-lock", ec)) // or a copy of ours
                 it.disable_recursion_pending();
             continue;
         }
         if (!it->is_regular_file(ec) || it->is_symlink(ec))
             continue;
         const std::string ext = lower(p.extension().string());
-        const std::string rel = p.string().substr(root.size() + 1);
+        const std::string rel = slashes(p).substr(root.size() + 1);
         const bool source = source_name(ext), builds = build_name(name, ext), tmpl = ext == ".in" || ext == ".cmake" || ext == ".cmakein";
         std::string text;
         // PREDEFINED = NO_PORT DOC_HIDDEN: the second is for Doxygen alone, the first may be a real one
@@ -410,6 +412,8 @@ void Project::load(const std::string& root)
         if (builds)
             build.emplace_back(rel, std::move(text));
     }
+    if (ec) // half a project would give half an answer
+        throw std::runtime_error("cannot read all folders below " + root + ": " + ec.message());
 
     for (auto& t : configure)
         for (auto& w : identifiers(t))

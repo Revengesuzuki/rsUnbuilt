@@ -27,7 +27,7 @@ not entered, platform or compiler: 1
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/how-light.webp"><img width="100%" src="docs/images/art/how-dark.webp" alt="Three steps. Every CI job notes which branches it compiled. The notes are put together. What is left has never been compiled."></picture>
 
-This is version 1.0.2.
+This is version 2.0.0.
 
 ## Four commands
 
@@ -49,6 +49,12 @@ This runs the job's own compiler once per source file, only as far as the
 preprocessor, and writes `gcc-debug.rsu.json`. On a project with 141 source
 files it took 2 seconds, the build itself took 24. GCC needs three runs for a
 file with `__COUNTER__` in an `#if` or with `#pragma GCC target`.
+
+On Windows run it where `cl.exe` works, in a developer command prompt or after
+`vcvars64.bat`. Take the Ninja generator, CMake writes no `compile_commands.json` for Visual
+Studio projects. `cl.exe` does not say which branches it entered. So `record` makes a copy of the
+project in the folder for temporary files, puts a `#pragma` with a number at the start of
+every branch there and lets `cl.exe` read that. `clang-cl` needs no copy.
 
 Precompiled headers from CMake and Meson are read as normal headers, also before
 the first build. So are the headers of Clang's `-fmodules`. C++20 modules under CMake can be recorded before a build too,
@@ -143,7 +149,7 @@ The linker is not asked, and warnings that only come with optimisation are not s
 linker misses something, the option needs a library or one more source file. Give the job that,
 or put the option into the allow list below and run `plan` again.
 
-We tried it on 23 C and C++ projects with GCC 13, with one build of each as the only job. They
+We tried version 1.0.0 of it on 23 C and C++ projects with GCC 13, with one build of each as the only job. They
 have 250 never-built options in 962 branches, and 42 more jobs would open 616 of those. We
 built the 36 jobs that need nothing but flags. All of them opened the branches that `plan` had
 named, no more and no fewer, and no file failed to compile. In 8 the linker missed something,
@@ -157,10 +163,11 @@ matrix, so the missing jobs can run by themselves. The
 `record`, `try` and `plan` start the programs that `compile_commands.json` names. Use them on a
 project that you would also build. They start nothing else and use no network. `ccache`,
 `sccache`, `distcc`, `buildcache` and `icecc` in front of a compiler are left out, and folders in `PATH` count only
-when they start with a `/`.
+with their full name. On Windows a program or a DLL in the build folder is not taken for one of
+the compiler.
 
 They write the record, the files after `--json` and `--write-baseline`, and the copy for
-`try` and `plan`. A file that is already there is replaced only if rsUnbuilt wrote it. Options that
+`try`, `plan` and `cl.exe`. A file that is already there is replaced only if rsUnbuilt wrote it. Options that
 make a compiler write a file are left out. If a source file has `@import`, the modules of Clang go
 into a temporary folder. A compiler that says nothing for 15 minutes is
 stopped and counts as failed. Ctrl-C stops the compilers and removes the copy. After
@@ -195,12 +202,20 @@ The real ones use something
 that the project has renamed, removed or never included, or hold a plain typing
 mistake. Your project may well hold a pattern that we have not met yet.
 
+With `cl.exe` we ran it on 40 C and C++ projects with 637 never-built options, one build of each.
+`try` raises 2 alarms there and both are real. The runs before that raised four more, and we changed
+the program after each: a `#warning`, which `cl.exe` takes for an error, two arrays whose length is
+computed, which it does not have, and a label at the end of a block, which needs C23. `plan`
+named 63 jobs that need nothing but flags, and every C and C++ file compiled with them. `clang-cl` entered
+other branches than `cl.exe` only where the code asks for the compiler.
+
 GCC and Clang mostly agree. In 84 of these projects 3,137 options ended under the same
 heading with both and 59 under another one, half of those in one library.
 
 `action.yml` wraps all four commands and moves the records between jobs. On
 64-bit Intel Linux it downloads the program from the release and checks its
-SHA-256, everywhere else it compiles it. The permission `contents: read` is enough. The
+SHA-256, everywhere else it compiles it. On Windows it looks for Visual Studio by itself when
+no step before it has set `INCLUDE`. The permission `contents: read` is enough. The
 records are put into the folder `rsunbuilt-records` of the checkout. This repository uses the action on
 itself, see [ci.yml](.github/workflows/ci.yml).
 
@@ -288,8 +303,8 @@ always with a reason:
 |---|---|
 | Linux with GCC or Clang | tested, GCC 13, 14 and 15, Clang 18 and 21 and the versions on GitHub's `ubuntu-latest` |
 | macOS with Apple Clang | the tests pass on GitHub's `macos-latest`. Two real projects were built there for `x86_64` and `arm64` in one command, and the record was the same as from two separate builds |
-| Windows | does not work, CMake stops with a message |
-| `cl.exe` and `clang-cl` | do not work, `record` ends with exit code 2 |
+| Windows with `cl.exe` or `clang-cl` | tested on GitHub's `windows-latest` with `cl.exe` 19.52, for x64 |
+| Windows with GCC (MinGW) or Clang | the tests pass there too. Real projects were not tried. If GCC made rsUnbuilt itself, it cannot read folders with letters outside ASCII in their names, so make it with `cl.exe` |
 
 ## Code Base Investigator
 

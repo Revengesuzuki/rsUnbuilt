@@ -41,8 +41,36 @@ jobs:
           command: record
           job: ${{ matrix.name }}
 
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # the tests need cl.exe, clang-cl, GCC and Clang
+      - name: Build and test
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat" >nul
+          cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=cl -DRSU_TEST_COMPILER=g++ -DCMAKE_EXPORT_COMPILE_COMMANDS=ON || exit /b 1
+          cmake --build build || exit /b 1
+          ctest --test-dir build --output-on-failure || exit /b 1
+          set PATH=%VCINSTALLDIR%Tools\Llvm\x64\bin;%PATH%
+          cmake -B build -DRSU_TEST_COMPILER=clang++ || exit /b 1
+          cmake --build build || exit /b 1
+          ctest --test-dir build --output-on-failure -R rsu_tests || exit /b 1
+          rem the program made with GCC
+          cmake -S . -B made -G Ninja -DCMAKE_CXX_COMPILER=g++ || exit /b 1
+          cmake --build made || exit /b 1
+          ctest --test-dir made --output-on-failure -R rsu_windows_tests || exit /b 1
+      - uses: ./
+        with:
+          command: record
+          job: windows
+
   report:
-    needs: linux
+    needs: [linux, windows]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -53,7 +81,7 @@ jobs:
       - uses: ./
         with:
           command: report
-          expect: gcc,clang
+          expect: gcc,clang,windows
 
   macos:
     if: inputs.full
@@ -82,7 +110,7 @@ jobs:
       - id: found
         uses: ./
         continue-on-error: true
-        with: { command: report, root: tests/demo, expect: 'gcc,clang,demo' }
+        with: { command: report, root: tests/demo, expect: 'gcc,clang,windows,demo' }
       - id: missing
         uses: ./
         continue-on-error: true

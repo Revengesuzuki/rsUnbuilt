@@ -3,6 +3,7 @@
 #include "record.hpp"
 #include "report.hpp"
 #include "screen.hpp"
+#include "system.hpp"
 #include "try.hpp"
 
 #include <cstdlib>
@@ -120,7 +121,7 @@ int run(int argc, char** argv)
         if (!o.baseline.empty() && !o.write_baseline.empty())
             throw UsageError{"use --baseline or --write-baseline, not both"};
         std::error_code ec;
-        o.input.root = std::filesystem::canonical(root, ec).string();
+        o.input.root = canonical_path(root, ec);
         if (ec)
             throw UsageError{"no such folder: " + root};
         t.input = o.input;
@@ -133,21 +134,23 @@ int run(int argc, char** argv)
 // would lead into the project.
 void set_environment()
 {
-    setenv("LC_ALL", "C", 1); // compiler messages in one language
+    ignore_current_folder();
+    set_environment_variable("LC_ALL", "C"); // compiler messages in one language
+    set_environment_variable("VSLANG", "1033"); // the same for cl.exe
     for (const char* n : {"CCACHE_DISABLE", "BUILDCACHE_DISABLE"}) // g++ can be a link to ccache, which writes into the home folder
-        setenv(n, "1", 1);
+        set_environment_variable(n, "1");
     for (const char* n : {"DEPENDENCIES_OUTPUT", "SUNPRO_DEPENDENCIES"}) // GCC writes there, whatever it is asked to do
-        unsetenv(n);
+        remove_environment_variable(n);
     if (const char* path = std::getenv("PATH")) {
         std::istringstream in(path);
         std::string all;
-        for (std::string p; std::getline(in, p, ':');)
-            if (!p.empty() && p[0] == '/')
-                all += (all.empty() ? "" : ":") + p;
+        for (std::string p; std::getline(in, p, path_separator);)
+            if (absolute_path(p))
+                all += (all.empty() ? std::string() : std::string(1, path_separator)) + p;
         if (all.empty())
-            unsetenv("PATH"); // an empty one means the current folder
+            remove_environment_variable("PATH"); // an empty one means the current folder
         else
-            setenv("PATH", all.c_str(), 1);
+            set_environment_variable("PATH", all);
     }
 }
 

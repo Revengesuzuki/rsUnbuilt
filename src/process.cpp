@@ -34,7 +34,7 @@ void stop_processes()
 
 ProcessResult run_process(const std::vector<std::string>& args, const std::string& dir,
                           const std::function<void(std::string_view)>& out,
-                          const std::function<bool(const std::string&)>& enough)
+                          const std::function<bool(const std::string&)>& enough, bool together)
 {
     ProcessResult r;
     std::vector<char*> argv;
@@ -64,7 +64,7 @@ ProcessResult run_process(const std::vector<std::string>& args, const std::strin
         posix_spawn_file_actions_t files;
         posix_spawn_file_actions_init(&files);
         posix_spawn_file_actions_addopen(&files, 0, "/dev/null", O_RDONLY, 0);
-        posix_spawn_file_actions_adddup2(&files, po[1], 1);
+        posix_spawn_file_actions_adddup2(&files, together ? pe[1] : po[1], 1);
         posix_spawn_file_actions_adddup2(&files, pe[1], 2);
         posix_spawn_file_actions_addchdir_np(&files, dir.c_str());
         posix_spawnattr_t how;

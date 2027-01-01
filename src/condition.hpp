@@ -9,6 +9,8 @@
 #include <string>
 #include <vector>
 
+using Value = long long; // as in an #if, long has 32 bits on Windows
+
 // One thing an #if asks of a macro.
 struct Need {
     // Unclear: the name is a whole expression that cannot be worked out, value is
@@ -16,14 +18,14 @@ struct Need {
     enum Op { Defined, Undefined, True, False, Unclear, Eq, Ne, Lt, Le, Gt, Ge };
     std::string name;
     Op op = Defined;
-    long value = 0;
+    Value value = 0;
     bool operator==(const Need&) const = default;
 };
 
 // The state of a macro: not defined, a number, or text that is no number.
 struct MacroState {
     bool defined = false;
-    std::optional<long> number;
+    std::optional<Value> number;
 };
 using MacroTable = std::function<MacroState(const std::string&)>;
 
@@ -43,7 +45,7 @@ Ways solve_unclear(const Branch& b, bool want);                     // the same 
 Ways both(const Ways& a, const Ways& b);
 
 // Name to value for the needs, nullopt for "not defined". False if they contradict.
-using Settings = std::map<std::string, std::optional<long>>;
+using Settings = std::map<std::string, std::optional<Value>>;
 bool settle(const std::vector<Need>& needs, Settings& out);
 
 // The number in a macro body, following other macros.

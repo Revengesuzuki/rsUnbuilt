@@ -43,6 +43,9 @@ Missing missing_names(const std::string& error)
             const bool gcc = says("has no member named");
             m.names = {gcc ? quoted.back() : quoted.front()};
             m.owner = gcc ? quoted[quoted.size() - 2] : says("in namespace") ? std::string() : quoted[1];
+            // shop::Item is written as Item where it is declared
+            if (m.owner.rfind("std::", 0) != 0 && m.owner.find_first_of("<(") == m.owner.npos && m.owner.rfind("::") != m.owner.npos)
+                m.owner.erase(0, m.owner.rfind("::") + 2);
         }
     } else if (says("undeclared") || says("unknown type name") || says("not declared") || says("not been declared") || says("does not name a type") || says("is not a member of")
                || says("implicit declaration") || says("use of unknown builtin") || says("incomplete type") || says("undefined type") || says("incomplete definition of type") || says("must use") || says("incomplete typedef") || says("incomplete element type")) {
@@ -325,7 +328,7 @@ const Site& Names::documented(const std::string& name)
             const size_t star = l.find_first_not_of(" \t"), last = l.find_last_not_of(" \t\r");
             const bool prototype = l[star] == '*' && l[last] == ';' && end < text.size() && text[end] == '(';
             // "define two locks, taken by A(n) and" may go on in the next line
-            const size_t before = b > 1 && size_t(line) > 1 && directive(s.lines[size_t(line) - 2]).empty() ? text.rfind('\n', b - 2) : text.npos;
+            const size_t before = b > 1 && size_t(line) > 1 && size_t(line) <= s.lines.size() + 1 && directive(s.lines[size_t(line) - 2]).empty() ? text.rfind('\n', b - 2) : text.npos;
             const bool above = before != text.npos && text.substr(before, b - before).find("define") != text.npos;
             if (prototype || above || l.find("define") != l.npos)
                 found = {f, line};
