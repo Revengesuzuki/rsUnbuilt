@@ -43,9 +43,11 @@ public:
 
 private:
     bool git(const std::vector<std::string>& args, std::string& out) const;
+    void switch_off_programs();
     std::vector<Commit> log(std::vector<std::string> args, const std::set<std::string>& files) const;
 
     std::string top_, dir_, now_, index_;
+    std::vector<std::string> off_; // settings for every call of git
     bool shallow_ = false;
     std::unique_ptr<Scratch> own_; // the index of git
     std::unique_ptr<Mirror> mirror_;

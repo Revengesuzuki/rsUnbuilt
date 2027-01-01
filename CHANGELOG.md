@@ -3,6 +3,10 @@
 The notes of the versions before 0.12.1 are on the
 [release page](https://github.com/Revengesuzuki/rsUnbuilt/releases).
 
+## 3.0.1
+
+Corrections in `since`. The list is in the notes of the release.
+
 ## 3.0.0
 
 New: `rsunbuilt since`. `try` names the options that do not compile, `since` names the commit that
