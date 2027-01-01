@@ -6,13 +6,14 @@
 # Gives the program broken, huge and hostile input. It may end with 0, 1 or 2 and may
 # write the record it was asked for. Everything else in the folder has to stay as it was.
 # CC picks the compiler.
-import tempfile, os, sys, json, subprocess, shutil, hashlib, random, time, resource
+import tempfile, os, sys, json, subprocess, shutil, hashlib, random, signal, time, resource
 
 T = os.path.abspath(sys.argv[1])
 flt = sys.argv[2] if len(sys.argv) > 2 else ""
 W = os.path.join(tempfile.mkdtemp(prefix="rsu-hostile-"), "w")
 bad = 0
 n = 0
+said = ""  # by the last run
 CC = os.environ.get("CC", "gcc")
 SRC = """#include <stdio.h>
 #include "conf.h"
@@ -65,7 +66,7 @@ def lim():
 
 
 def run(name, args, want=None, secs=60, extra=(), pre=lim):
-    global bad, n
+    global bad, n, said
     n += 1
     a = tree(W)
     t = time.time()
@@ -76,6 +77,7 @@ def run(name, args, want=None, secs=60, extra=(), pre=lim):
     except subprocess.TimeoutExpired:
         rc = "TIMEOUT"
         out = ""
+    said = out
     b = tree(W)
     ch = [k for k in set(a) | set(b) if a.get(k) != b.get(k) and k != f"{W}/out/r.rsu.json"]
     ok = rc in (0, 1, 2) and not ch and (want is None or rc == want)
@@ -547,6 +549,329 @@ def outputs():
     run("little memory, try", TRY, pre=mem)
     run("little memory, 1000 threads", TRY + ["-j", "1000"], pre=mem)
     run("little memory, record", REC + ["-j", "1000"], pre=mem)
+
+
+SINCE = ["since", "../out/r.rsu.json", "-p", "build"]
+DATE = "2020-01-02T12:00:00 +0000"
+
+
+def git(*args, inp=None, where=None):
+    e = dict(os.environ, GIT_AUTHOR_DATE=DATE, GIT_COMMITTER_DATE=DATE, GIT_CONFIG_NOSYSTEM="1", HOME=f"{W}/rec")
+    a = ["git", "-c", "user.name=a", "-c", "user.email=a@b.c", "-c", "commit.gpgsign=false"] + list(args)
+    return subprocess.run(a, cwd=where or f"{W}/proj", env=e, input=inp, check=True, capture_output=True).stdout.decode(errors="replace").strip()
+
+
+def commit(text):
+    git("add", "-A")
+    git("commit", "-q", "--allow-empty", "-m", text)
+
+
+def repository(first=None):
+    # the second commit breaks WITH_TRACE. first: changes the files of the first commit
+    fresh()
+    P = f"{W}/proj"
+    open(P + "/.gitignore", "w").write("build/\n")
+    open(P + "/src/net.c", "w").write('#include "pack.h"\n' + SRC.replace("struct packet { int length; };\n", ""))
+    open(P + "/src/pack.h", "w").write("struct packet { int size; };\n")
+    git("init", "-q", "-b", "main", ".")
+    if first:
+        first(P)
+    commit("first")
+    for f in ("src/conf.h", "src/pack.h", "src/net.c"):  # a link of the first commit becomes a file again
+        text = open(f"{P}/{f}").read() if os.path.exists(f"{P}/{f}") else ""
+        if os.path.islink(f"{P}/{f}"):
+            os.remove(f"{P}/{f}")
+            open(f"{P}/{f}", "w").write(text)
+    open(P + "/src/pack.h", "w").write("struct packet { int length; };\n")
+    commit("call it length")
+    open(P + "/more.txt", "w").write("x")
+    commit("more")
+    run("since, record", REC, 0)
+
+
+def evil():
+    # a program that leaves a file behind when somebody starts it
+    p = f"{W}/rec/evil"
+    open(p, "w").write(f"#!/bin/sh\necho \"$0 $*\" >> {W}/outside/ran\ncat\n")
+    os.chmod(p, 0o755)
+    return p
+
+
+def left_running():
+    # programs that still work in our folder for temporary files
+    out = []
+    for d in os.listdir("/proc") if os.path.isdir("/proc") else []:
+        try:
+            if d.isdigit() and int(d) != os.getpid() and f"TMPDIR={W}/tmp".encode() in open(f"/proc/{d}/environ", "rb").read():
+                out.append(d)
+        except OSError:
+            pass
+    return out
+
+
+def since(name, want=1, says="broke with", **k):
+    global bad
+    rc = run("since " + name, SINCE, want, **k)
+    if says and says not in said:
+        bad += 1
+        print("FAIL since", name, "does not say", says, "|", said[-300:].replace("\n", " ~ "))
+    if left_running():
+        bad += 1
+        print("FAIL since", name, "left programs running")
+    return rc
+
+
+def attributes(line):
+    return lambda P: open(P + "/.gitattributes", "w").write(line + "\n")
+
+
+@case
+def history():
+    P = f"{W}/proj"
+    repository()
+    since("plain")
+
+    # programs that the repository names must not start
+    repository()
+    os.makedirs(P + "/.git/hooks", exist_ok=True)
+    for h in ("post-index-change", "post-checkout", "reference-transaction", "pre-auto-gc", "post-rewrite", "fsmonitor-watchman"):
+        shutil.copy(evil(), f"{P}/.git/hooks/{h}")
+    since("hooks")
+    repository(attributes("*.h filter=x"))  # the trap itself works
+    git("config", "filter.x.smudge", evil())
+    git("checkout", "-q", "HEAD~2")
+    if not os.path.exists(f"{W}/outside/ran"):
+        sys.exit("git did not start the filter, so this test shows nothing")
+    for k in ("core.fsmonitor", "core.pager", "pager.log", "diff.external", "gpg.program", "core.sshCommand", "core.editor", "core.askPass", "core.alternateRefsCommand", "credential.helper", "core.gitProxy", "alias.log", "alias.read-tree"):
+        repository()
+        v = evil()
+        git("config", k, "!" + v if k.startswith("alias") else v)
+        git("config", "log.showSignature", "true")
+        since("config " + k)
+    repository()
+    evil()
+    git("config", "core.hooksPath", f"{W}/rec")
+    os.symlink("evil", f"{W}/rec/post-index-change")
+    since("config core.hooksPath")
+    repository()
+    git("config", "hook.x.command", evil())
+    for e in ("post-index-change", "reference-transaction"):
+        git("config", "--add", "hook.x.event", e)
+    since("config hook.x.command")
+
+    # a filter, as the files of a commit may ask for it
+    for name in ("x", "lfs", "a.b", "a=b", "With Space", "x.smudge"):
+        for kind in ("smudge", "process"):
+            repository(attributes("*.h filter=" + name) if " " not in name else None)
+            v = evil()
+            git("config", f"filter.{name}.{kind}", v)
+            git("config", f"filter.{name}.required", "true")
+            if "=" in name:  # cannot be switched off
+                since(f"filter {name} {kind}", 2, "= in its name")
+            else:
+                since(f"filter {name} {kind}")
+    repository(attributes("*.h filter=x"))
+    open(f"{W}/rec/more", "w").write(f'[filter "x"]\n\tsmudge = {evil()}\n')
+    git("config", "include.path", f"{W}/rec/more")
+    since("filter in an included file")
+    repository(attributes("*.h filter=x"))
+    git("config", "extensions.worktreeConfig", "true")
+    git("config", "--worktree", "filter.x.smudge", evil())
+    since("filter of the worktree")
+    repository()
+    open(P + "/.git/info/attributes", "w").write("* filter=x diff=x merge=x\n")
+    for k in ("filter.x.smudge", "filter.x.clean", "diff.x.textconv", "diff.x.command", "merge.x.driver"):
+        git("config", k, evil())
+    since("filter in info/attributes")
+
+    # a commit that is not there and would be fetched
+    for url, k in ((f"ext::{W}/rec/evil", "protocol.ext.allow"), (f"file://{W}/rec", "protocol.file.allow"), (f"{W}/rec", "remote.origin.uploadpack"), ("ssh://x/y", "core.sshCommand")):
+        repository()
+        v = evil()
+        git("config", "core.repositoryFormatVersion", "1")
+        git("config", "extensions.partialClone", "origin")
+        git("config", "remote.origin.promisor", "true")
+        git("config", "remote.origin.url", url)
+        git("config", "remote.origin.uploadpack", v)
+        git("config", "core.sshCommand", v)
+        for a in ("protocol.ext.allow", "protocol.file.allow", "protocol.ssh.allow", "protocol.allow"):
+            git("config", a, "always")
+        git("config", k, "always" if k.startswith("protocol") else v)
+        old = git("rev-parse", "HEAD~2:src/pack.h")
+        os.remove(f"{P}/.git/objects/{old[:2]}/{old[2:]}")
+        since("missing file, " + url.replace(W, ""), None, None)
+
+    # links that lead out of the project
+    out = f"{W}/outside"
+
+    def link(name, to):
+        def f(P):
+            shutil.rmtree(f"{P}/{name}") if os.path.isdir(f"{P}/{name}") else os.path.lexists(f"{P}/{name}") and os.remove(f"{P}/{name}")
+            os.symlink(to, f"{P}/{name}")
+
+        return f
+
+    for name, to in (("src/conf.h", "../../outside/precious.h"), ("src/conf.h", out + "/precious.h"), ("src/net.c", out + "/precious.h"), ("src/pack.h", "/dev/zero"), ("src/pack.h", "pack.h"), (".gitattributes", out + "/precious.h"), ("linked", out)):
+        repository(link(name, to)) if to != "/dev/zero" and to != "pack.h" else repository()
+        if to in ("/dev/zero", "pack.h"):  # open() would not come back from these
+            blob = git("hash-object", "-w", "--stdin", inp=to.encode())
+            t = git("ls-tree", "HEAD~1:src").splitlines()
+            sub = git("mktree", inp="\n".join(f"120000 blob {blob}\tpack.h" if x.endswith("\tpack.h") else x for x in t).encode() + b"\n")
+            t = git("ls-tree", "HEAD~1").splitlines()
+            top = git("mktree", inp="\n".join(f"040000 tree {sub}\tsrc" if x.endswith("\tsrc") else x for x in t).encode() + b"\n")
+            c = git("commit-tree", "-m", "link", top)
+            for x in ("HEAD~1", "HEAD"):
+                c = git("commit-tree", "-p", c, "-m", "on top", x + "^{tree}")
+            git("reset", "-q", "--hard", c)
+        since(f"link {name} to {to.replace(W, '')}", None, None)
+    # the folder of today is a link that git does not know, and older commits have files there
+    for name in ("inc", "src/deep"):
+
+        def folder(P, name=name):
+            os.makedirs(f"{P}/{name}")
+            open(f"{P}/{name}/precious.h", "w").write("int from_the_commit;\n")
+
+        repository(folder)
+        shutil.rmtree(f"{P}/{name}")
+        commit("gone")
+        os.symlink(out, f"{P}/{name}")
+        since("folder that is a link today, " + name)
+        os.remove(f"{P}/{name}")
+        os.symlink("../outside", f"{P}/{name}")
+        commit("now a link")
+        since("folder that became a link, " + name)
+    repository()
+    os.symlink(out, P + "/new")
+    os.symlink("/", P + "/everything")
+    os.symlink(".", P + "/again")
+    since("links that git does not know")
+    repository()
+    git("config", "core.worktree", out)
+    since("another worktree", 2, None)
+    repository()
+    git("config", "core.worktree", "/")
+    since("worktree is everything", None, None, secs=120)
+    repository()
+    shutil.move(P + "/.git", f"{W}/rec/real")
+    os.symlink(f"{W}/rec/real", P + "/.git")
+    since("linked .git")
+    repository()
+    shutil.move(P + "/.git", f"{W}/rec/real")
+    open(P + "/.git", "w").write(f"gitdir: {W}/rec/real\n")
+    since("file .git")
+    repository()
+    os.makedirs(P + "/sub")
+    git("init", "-q", ".", where=P + "/sub")
+    open(P + "/sub/a", "w").write("x")
+    git("add", "a", where=P + "/sub")
+    git("commit", "-q", "-m", "x", where=P + "/sub")
+    git("config", "core.fsmonitor", evil(), where=P + "/sub")
+    since("repository inside")
+    commit("with it")
+    git("config", "submodule.recurse", "true")
+    git("config", "submodule.sub.update", "!" + f"{W}/rec/evil")
+    git("config", "submodule.sub.active", "true")
+    since("submodule")
+
+    # names
+    for b in ("-x", "--exec=evil", "HEAD", "a'$(evil)", "\u00e9\u4e2d"):
+        repository()
+        git("update-ref", "refs/heads/" + b, "HEAD")
+        git("update-ref", "refs/tags/" + b, "HEAD~1")
+        git("symbolic-ref", "HEAD", "refs/heads/" + b)
+        since("branch " + b, 1, None)
+    for f in ("-o", "--output=x", "a\nb", "a\tb", 'q"q', "$(evil)", ":(glob)**", "!x", "\u00e9\u4e2d", "a b", "%s%n", "@x", "x" * 250):
+        repository()
+        for d in ("", "src/"):
+            open(f"{P}/{d}{f}.h", "w").write("struct packet { int size; };\n")
+        open(P + "/src/pack.h", "w").write('#include "%s.h"\n' % f if "\n" not in f and '"' not in f else "struct packet { int size; };\n")
+        commit("-x\n\n--output=x " + f)
+        for d in ("", "src/"):
+            open(f"{P}/{d}{f}.h", "w").write("struct packet { int length; };\n")
+        open(P + "/src/pack.h", "a").write("\n" if "\n" not in f and '"' not in f else "int more;\n")
+        if "\n" in f or '"' in f:
+            open(P + "/src/pack.h", "w").write("struct packet { int length; };\n")
+        commit("\x1b[31m::error::")
+        run("since, record again", REC, None)
+        since("file " + f[:20].replace("\n", "|"), None, None)
+    repository()
+    open(os.fsencode(P) + b"/src/\xff\xfe.h", "w").write("x")
+    commit("not UTF-8")
+    since("file that is not UTF-8")
+
+    # started by a hook, or by a user with a changed environment
+    for k, v in {"GIT_DIR": ".git", "GIT_WORK_TREE": out, "GIT_INDEX_FILE": P + "/.git/index", "GIT_PREFIX": "src/", "GIT_EXTERNAL_DIFF": f"{W}/rec/evil", "GIT_PAGER": f"{W}/rec/evil", "GIT_SSH_COMMAND": f"{W}/rec/evil", "GIT_LITERAL_PATHSPECS": "0"}.items():
+        repository()
+        evil()
+        os.environ[k] = v
+        try:
+            since("environment " + k, None, None)
+        finally:
+            del os.environ[k]
+
+    # broken repositories
+    for f in ("HEAD", "config", "index", "objects", "refs"):
+        for how in ("gone", "garbage"):
+            repository()
+            x = f"{P}/.git/{f}"
+            shutil.rmtree(x) if os.path.isdir(x) else os.remove(x)
+            if how == "garbage":
+                open(x, "wb").write(b"\0\xff garbage\n" * 50)
+            since(f"{f} {how}", None, None)
+    repository()
+    for r, _, fs in os.walk(P + "/.git/objects"):
+        for f in fs:
+            os.chmod(f"{r}/{f}", 0o644)
+            open(f"{r}/{f}", "r+b").truncate(9)
+    since("cut objects", None, None)
+
+    # nothing can be written there
+    repository()
+    subprocess.run(["chmod", "-R", "a-w", P], check=True)
+    since("read-only project")
+    subprocess.run(["chmod", "-R", "u+w", P], check=True)
+    os.chmod(f"{W}/tmp", 0o500)
+    since("tmp readonly", None, None)
+    os.chmod(f"{W}/tmp", 0o700)
+
+    def small():
+        resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
+        signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+
+    def few():
+        lim()
+        resource.setrlimit(resource.RLIMIT_NOFILE, (12, 12))
+
+    since("nothing can be written", None, None, pre=small)
+    since("few files", None, None, pre=few)
+
+    # stopped in the middle
+    for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGKILL):
+        repository()
+        for i in range(12):
+            interrupted(s, 0.01 + i * 0.04)
+        since(f"after signal {int(s)}")
+
+
+def interrupted(s, after):
+    global bad, n
+    n += 1
+    a = tree(W)
+    p = subprocess.Popen([T] + SINCE, cwd=f"{W}/proj", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=dict(os.environ, TMPDIR=f"{W}/tmp"))
+    time.sleep(after)
+    p.send_signal(s)
+    p.wait(20)
+    for _ in range(100):  # what it started may need a moment to end by itself after SIGKILL
+        if not left_running():
+            break
+        time.sleep(0.05)
+    b = tree(W)
+    ch = [k for k in set(a) | set(b) if a.get(k) != b.get(k)]
+    if s == signal.SIGKILL:  # the folder stays until the next run, which takes it away
+        ch = [k for k in ch if not k.startswith(f"{W}/tmp/rsunbuilt-")]
+    if ch or left_running():
+        bad += 1
+        print("FAIL signal", int(s), "after", after, "changed", ch[:4], "running", left_running())
 
 
 for f in cases:
