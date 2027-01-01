@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(rsUnbuilt VERSION 2.0.0 LANGUAGES CXX)
+project(rsUnbuilt VERSION 3.0.0 LANGUAGES CXX)
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release)
@@ -14,7 +14,7 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 find_package(Threads REQUIRED)
 
 add_library(rsu STATIC
-  src/analyse.cpp src/classify.cpp src/compdb.cpp src/condition.cpp src/json.cpp
+  src/analyse.cpp src/classify.cpp src/compdb.cpp src/condition.cpp src/history.cpp src/json.cpp
   src/mirror.cpp src/msvc.cpp src/names.cpp src/preprocess.cpp src/record.cpp src/report.cpp
   src/scan.cpp src/screen.cpp src/system.cpp src/try.cpp)
 if(WIN32)
