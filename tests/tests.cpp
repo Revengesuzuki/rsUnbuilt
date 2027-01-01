@@ -1722,6 +1722,8 @@ static void test_details()
     CHECK(s.conditions == (std::vector<int>{2, 6}) && s.branches[0].body == 3);
     s = scan_source("int f(int c) { return c == L'\"'; } /* x\n#ifdef A\n\" */\n#ifdef B\nint n = 1'000;\n#endif\n");
     CHECK(s.branches.size() == 1 && s.branches[0].cond == "B");
+    s = scan_source("int f(int c) { switch (c) { case'/*': return 1; }\n#ifdef A\nint n = 0xA'BB'CC; /* ' */\n#endif\nreturn'\"';\n}\n");
+    CHECK(s.branches.size() == 1 && s.branches[0].cond == "A" && s.branches[0].own.size() == 1 && s.inside.empty());
     CHECK(scan_source("int a;\n# 12 \"x.y\"\nint b;\n").line_directive == 2);
     std::string names;
     for (int k = 0; k < 100; ++k)
@@ -1730,6 +1732,18 @@ static void test_details()
     std::string text;
     CHECK(!read_file(slashes(fs::temp_directory_path()), text));
 
+    { // what compilers print about comments and raw literals, GCC puts a comment in front of a line marker
+        Sandbox b;
+        const std::string after = "#ifdef WITH_A\nint a;\n#endif\nint end;\n#ifdef WITH_B\nint c;\n#endif\nint d;\n";
+        b.write("a.cpp", "/* x */ #if defined(WITH_C)\nint e;\n\n\n\n\n\n\n\n\n\n\n#endif\nint f;\n/* x */ #define WITH_C 1\n");
+        b.write("b.cpp", "const char* r = R\"x(\n#if A\n/*\n)x\" R\"( \n)\";\n" + after);
+        b.write("d.cpp", "#define WITH_B 1\n" + std::string("const char* r = R\"(\n#define WITH_A 1\n)\";\n") + after);
+        b.database("build", {"a.cpp", "b.cpp", "d.cpp"}, "-std=c++11");
+        CHECK(b.run({"record", "--job", "one", "-p", "build"}).code == 0);
+        const Record r = read_record(slashes(b.dir / "one.rsu.json"));
+        CHECK(r.files.at("a.cpp").entered.empty() && r.files.at("b.cpp").entered.empty());
+        CHECK(r.files.at("d.cpp").entered == (std::set<int>{9}));
+    }
     { // the option stands in the second line, and is no name of the code
         Sandbox b;
         b.write("a.c", "#if defined(FIRST) && \\\n    defined(WITH_SECOND)\nint x;\n#endif\nint y;\n");
