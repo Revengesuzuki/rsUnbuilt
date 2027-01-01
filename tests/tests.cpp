@@ -1635,6 +1635,7 @@ static void test_since()
         b.write(std::string("repo/.git/hooks/") + hook, "#!/bin/sh\necho x >> " + slashes(b.dir) + "/hook-ran\n");
         fs::permissions(repo / ".git/hooks" / hook, fs::perms::owner_all);
     }
+    git({"status"});
     // and in its configuration
     const std::string leave = "echo x >> " + slashes(b.dir) + "/hook-ran; cat";
     b.write("repo/.git/info/attributes", "*.h filter=Some.thing\n*.c filter=other\n");
@@ -1643,7 +1644,6 @@ static void test_since()
     git({"config", "filter.other.process", leave});
     git({"config", "hook.mine.command", leave});
     git({"config", "hook.mine.event", "post-index-change"});
-    git({"status"});
     fs::remove(b.dir / "hook-ran", ec);
 
     std::map<std::string, std::string> before, after;
