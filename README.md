@@ -158,8 +158,7 @@ tried 14 of these projects, and the branches were the promised ones there too. S
 another plan, with more branches. Those jobs were not built again. The longest plan took 71 seconds, where `try` took 14.
 
 `--json FILE` writes the same for a script. In GitHub Actions the output `jobs` goes into a
-matrix, so the missing jobs can run by themselves. The
-[example project](https://github.com/Revengesuzuki/rsUnbuilt-example) does that after each push.
+matrix, so the missing jobs can run by themselves.
 
 `record`, `try`, `plan` and `since` start the programs that `compile_commands.json` names. Use them on a
 project that you would also build. `since` also starts `git`. They start nothing else and use no network. `ccache`,
