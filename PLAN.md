@@ -49,13 +49,31 @@ together. Then every command of the build has to compile with it. A command that
 asked from then on, so the search learns which files matter. The result is small, but nobody
 proves that it is the smallest.
 
-2.0.0: Windows and `cl.exe`. The README lists both as not working, and a project whose Windows jobs
-use `cl.exe` cannot get a full answer today: every branch that only those jobs build is missing
-from the records. `cl.exe` writes `#line` in place of GCC's markers and has no
-`-fdirectives-only`, so the first question is how `record` can learn from it which branches were
-entered. The tests run on GitHub's `windows-latest`.
+2.0.0: Windows and `cl.exe`. A project whose Windows jobs use `cl.exe` could not get a full answer
+with 1.0.2: every branch that only those jobs build was missing from the records.
 
-3.0.0 is not chosen.
+Can `/E` say which branches `cl.exe` entered? We asked version 19.52 on `windows-latest` on
+31 December 2026. Not by itself. A branch with nothing but a `#define`, a macro that is empty,
+or a header that is not read again leaves the same `#line` and the same empty lines as a branch
+that was skipped. `/d1PP` keeps the `#define`, the other two stay unknown. A `#pragma` that
+nobody knows is printed back in every case. So `record` makes the copy that `try` already had,
+puts `#pragma rsunbuilt_FILE_LINE` at the start of every branch in it, and lets `cl.exe` read
+that. On Linux, GCC in the place of `cl.exe` gave the same entered branches this way as
+`-fdirectives-only` in 8 projects, 2,714 branches and 367 commands. `clang-cl` can do what Clang
+does and needs no marks.
+
+Tried on 40 projects on Windows with 637 never-built options: 2 alarms, both real, and 63 jobs without a
+file that fails. Nothing in the projects was changed. `cl.exe` also makes files when it only checks a
+file: for `#import` and for modules. They go into a folder of ours.
+
+3.0.0 is not chosen. First in line: the linker. 8 of the 36 jobs that `plan` named on Linux did not
+link. Which options need a library or one more source file, and which are broken because a
+function was never written? Nobody sees that before the link. To be measured first: how many of the
+missing names the project defines in a file that the build leaves out, how many a library has, and
+how many nobody has. If the last group is small, this is no major version.
+First numbers, 10 projects and 14 jobs with nothing but flags: the linker missed two names, both in
+a file of the project that the build leaves out. None was in the last group. That is too little, so
+another feature is likely.
 
 Two other ideas were measured on 31 December 2026 and dropped, with 13 projects:
 
@@ -68,10 +86,22 @@ Two other ideas were measured on 31 December 2026 and dropped, with 13 projects:
 
 The projects are libraries in C and C++ of up to 575 files. Larger programs may be different.
 
+## Left for 3.1
+
+- The numbers of `plan` in the README are from 1.0.0. With 2.0.0 five of 29 projects get another plan, with more
+  branches. The jobs of these plans have to be built and compared again.
+- The list of 227 broken options: about half of them were tried again since 1.0.0, all with the same answer.
+- Made with GCC on Windows, the program cannot read a folder with letters outside ASCII in its name.
+- `clang-cl` 32-bit and ARM64, and `cl.exe` before 19.52, were not tried.
+
 ## Decisions
 
 - C++20, standard library only. The JSON reader is part of the project.
-- Linux and macOS are the targets. Windows and `cl.exe` are planned for 2.0.0.
+- Linux and macOS are the targets, and Windows from 2.0.0.
+- On Windows a compiler is searched for in `PATH` only, never in the current folder, and it has to
+  be an `.exe`. The current folder is one of the project. No DLL is taken from there either.
+- Where Windows does not allow links, files up to 16 MiB are copied. A hard link would be faster, but
+  a program that writes to it changes the project.
 - Only options that a person can switch are findings. Branches that depend on
   the platform, the compiler or a library version are counted and can be
   listed, but they do not fail the run.

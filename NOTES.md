@@ -7,10 +7,15 @@
   Only `try` uses these three.
 - `src/scratch.*` makes the folders for temporary files and removes them.
 - `src/screen.*` stands between the program and the terminal, `src/process.*` starts and stops compilers.
+- `src/msvc.*` is what is different about `cl.exe`, `src/system.*` what is different about Windows.
+  `process_windows.cpp` and `scratch_windows.cpp` take the place of the files without that ending.
 - `src/scan.*` finds the `#if` branches of a file, `src/preprocess.*` runs a
   compiler and follows its line markers, `src/classify.*` decides what is an
   option, `src/analyse.*` puts records together. `record`, `report` and `try`
   are thin layers above them.
+- `tests/fake_cl.py` is GCC with the output of `cl.exe`, and `tests/as_cl.py` makes a database for it. With
+  both the way of `cl.exe` can be compared with that of GCC on Linux.
+- `tests/windows_tests.cpp` needs Windows and `cl.exe` in `PATH`.
 - `tests/hostile.py` gives the program broken and hostile input, by hand before a release.
 - `tests/tests.cpp` runs the program in throwaway folders. `tests/demo` is for
   the exit code job in CI.
@@ -305,6 +310,17 @@ additions to `test_run` and `test_leaves_nothing`:
 - A copy inside the project, when the folder for temporary files is there, was read as a part of
   the project.
 
+## The trial on Windows, 31 December 2026
+
+A script on the branch `windows` built projects with a package manager that is on the
+runner, with Ninja and `cl.exe` 19.52. The log holds numbers in the place of names, and the full
+answers are encrypted. 22 projects, 226 never-built options: 192 compile alone, 3 alarms, one of them wrong
+(C1188). The 20 plans ask for 41 jobs, 35 of them with nothing but flags, and all files compile with
+these. Nothing in the projects and build folders was changed and nothing stayed in the folder
+for temporary files. `cl.exe` and `clang-cl` entered different branches in 19 projects. We
+read the lists: always the other arm of an `#if` about the compiler,
+or something that follows from it.
+
 ## Things that surprised us
 
 - GCC refuses `-fdirectives-only` together with `-Wunused-macros`. All warning
@@ -376,6 +392,25 @@ additions to `test_run` and `test_leaves_nothing`:
   computes. Some are out of reach on this platform and are no findings now. The
   others open when the line that computes the winner is avoided or changed.
 
+- `cl.exe` makes `.tlh` and `.tli` files for `#import` and `.ifc` files for modules and header units, also with
+  `/Zs`. `output_to` in `msvc.cpp` sends them away. `test_writers` tries the options that we know of.
+- `cl.exe` takes a zero byte for the end of the file.
+- `cl.exe` writes its messages to stdout, and with `/E` to stderr.
+- Every mark needs a `#line` behind it, and so does every `#endif`: the `#line` in a branch that is
+  skipped counts for nothing, and all later lines would be wrong.
+- In C `cl.exe` names the word behind an unknown type, not the type (`word_in_front` in `msvc.cpp`).
+- Windows loads a DLL from the current folder. `SetDllDirectory("")` stops that for the program itself
+  only. With the name of a folder it also counts for the compilers that it starts. A test with a
+  DLL in the build folder showed both.
+- `long` has 32 bits there, so the values in an `#if` are `long long` (`Value`).
+- A junction is a link that `std::filesystem` does not call one (`is_link` in `system.cpp`).
+- `cl.exe` names the standard that it wants, "requires at least '/std:clatest'". `newer_standard` in
+  `try.cpp` takes that one.
+- `#warning` ends a compile with C1188 unless `/std:clatest` is on.
+- In a workflow the environment of `vcvars64.bat` ends with its step. `action.yml` asks
+  `vswhere` again when `INCLUDE` is empty.
+- The Clang on the runner is older than its C++ library wants. The one in Visual Studio fits.
+
 ## Next
 
 1. libtool commands from `compiledb` are not understood. Bear records the
@@ -386,9 +421,7 @@ additions to `test_run` and `test_leaves_nothing`:
 3. `#if !IS_ON()`, where the source defines `IS_ON()` as 0 or 1 in two arms: `try`
    does not look for the way to the other definition. None of 69 new projects
    has it, so there is no rule for it.
-4. The next release comes after a full check that finds nothing: read everything, run the tests
-   and `tests/hostile.py`, and compare all files before and after. All three checks of 31 December
-   found mistakes. What comes in the major versions is in PLAN.md.
+4. What comes in the major versions, and what is left for 3.1, is in PLAN.md.
 
 ## Making a release
 

@@ -47,8 +47,21 @@ runs:
         GH_TOKEN: ${{ github.token }}
       run: |
         tool="$RUNNER_TEMP/rsunbuilt/rsunbuilt"
+        if [ "$RUNNER_OS" = Windows ]; then tool="$tool.exe"; fi
         if [ -x "$tool" ]; then exit 0; fi
         mkdir -p "$RUNNER_TEMP/rsunbuilt"
+        # cl.exe finds its headers through INCLUDE, which a step before this one had for itself
+        echo 'export PATH' > "$RUNNER_TEMP/rsunbuilt/env.sh"
+        if [ "$RUNNER_OS" = Windows ]; then
+          vs=$("$(printenv 'ProgramFiles(x86)')/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products '*' -property installationPath | tr -d '\r' || true)
+          if [ -f "$vs/VC/Auxiliary/Build/vcvars64.bat" ]; then
+            printf '@call "%s\\VC\\Auxiliary\\Build\\vcvars64.bat" >nul 2>&1\r\n@set INCLUDE\r\n@set VCToolsInstallDir\r\n' "$vs" > "$RUNNER_TEMP/rsunbuilt/vs.cmd"
+            all=$(cmd //d //c "$(cygpath -w "$RUNNER_TEMP/rsunbuilt/vs.cmd")" | tr -d '\r')
+            headers=$(sed -n 's/^INCLUDE=//p' <<< "$all")
+            bin=$(cygpath -u "$(sed -n 's/^VCToolsInstallDir=//p' <<< "$all")")bin/Hostx64/x64
+            printf 'if [ -z "$INCLUDE" ]; then export INCLUDE=%q PATH="$PATH":%q; fi\n' "$headers" "$bin" >> "$RUNNER_TEMP/rsunbuilt/env.sh"
+          fi
+        fi
         cd "$GITHUB_ACTION_PATH"
         if [ "$RUNNER_OS-$RUNNER_ARCH" = Linux-X64 ]; then
           read -r version file sum source < prebuilt.txt
@@ -65,7 +78,10 @@ runs:
           echo "no release file for these sources, compiling"
         fi
         cmake -S . -B "$RUNNER_TEMP/rsunbuilt" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF > /dev/null
-        cmake --build "$RUNNER_TEMP/rsunbuilt" --parallel
+        cmake --build "$RUNNER_TEMP/rsunbuilt" --parallel --config Release
+        if [ -f "$RUNNER_TEMP/rsunbuilt/Release/rsunbuilt.exe" ]; then # Visual Studio has a folder for each configuration
+          mv "$RUNNER_TEMP/rsunbuilt/Release/rsunbuilt.exe" "$tool"
+        fi
 
     - name: Record
       if: inputs.command == 'record'
@@ -81,6 +97,7 @@ runs:
             echo "::error::the input job has a character that no file name can have on every system"
             exit 2 ;;
         esac
+        . "$RUNNER_TEMP/rsunbuilt/env.sh"
         mkdir -p rsunbuilt-records
         "$RUNNER_TEMP/rsunbuilt/rsunbuilt" record --job "$JOB" -p "$BUILD" --root "$ROOT" -o "rsunbuilt-records/$JOB.rsu.json"
 
@@ -113,6 +130,7 @@ runs:
         ALLOW: ${{ inputs.allow }}
         BASELINE: ${{ inputs.baseline }}
       run: |
+        . "$RUNNER_TEMP/rsunbuilt/env.sh"
         args=("$COMMAND" "$RECORDS" --root "$ROOT")
         if [ -n "$EXPECT" ]; then args+=(--expect "$EXPECT"); fi
         if [ -n "$ALLOW" ]; then args+=(--allow "$ALLOW"); fi
