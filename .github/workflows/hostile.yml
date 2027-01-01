@@ -20,6 +20,19 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - shell: bash
+        run: |
+          python3 - <<'X'
+          p = "src/preprocess.cpp"; s = open(p, encoding="utf-8").read()
+          a = "    r.definitions = std::move(reader.definitions);\n    return r;\n"
+          assert s.count(a) == 1
+          s = s.replace(a, a.replace("    return r;", """    fprintf(stderr, "@@ dir %s status %d problem [%s]\\n", c.dir.c_str(), p.status, r.problem.c_str());
+              for (auto& x : args) fprintf(stderr, "@@   arg %s\\n", x.c_str());
+              for (auto& [f, l] : r.files) fprintf(stderr, "@@   file %s %d\\n", f.c_str(), int(l.size()));
+              if (auto d = r.definitions.find("WITH_TRACE"); d != r.definitions.end()) fprintf(stderr, "@@   def [%s] %s:%d undef %d\\n", d->second.body.c_str(), d->second.file.c_str(), d->second.line, int(d->second.gone));
+              return r;"""))
+          open(p, "w", encoding="utf-8").write(s)
+          X
       - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF && cmake --build build --parallel --config Release
         shell: bash
       - shell: bash
@@ -35,16 +48,5 @@ jobs:
             "$tool" record --job j -p build --root . -o ../r.rsu.json
             echo "== $1"; TEMP=$3 TMP=$3 "$tool" try ../r.rsu.json -p build || true
           }
-          ask "all" gcc "$D/tmp" "$D/p/src/net.c"
+          ask "absolute" gcc "$D/tmp" "$D/p/src/net.c"
           ask "relative" gcc "$D/tmp" "../src/net.c"
-          ask "other temp" gcc "$TEMP" "$D/p/src/net.c"
-          ask "backslash temp" gcc "$(cygpath -w "$D/tmp")" "$D/p/src/net.c"
-          ask "g++" g++ "$D/tmp" "$D/p/src/net.c"
-          ask "clang" clang "$D/tmp" "$D/p/src/net.c"
-          echo "== what gcc does with links"
-          mkdir -p "$D/l/src"; cd "$D/l"
-          export MSYS=winsymlinks:nativestrict
-          ln -s "$D/p/src/net.c" src/net.c; printf '#define LEVEL 1\n#define WITH_TRACE 1\n' > src/conf.h
-          ls -la src
-          for f in "$D/l/src/net.c" src/net.c; do gcc -E "$f" | head -20; done
-          cd src; gcc -E net.c | head; cd ..; clang -E src/net.c | head
