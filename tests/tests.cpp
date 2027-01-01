@@ -1635,6 +1635,14 @@ static void test_since()
         b.write(std::string("repo/.git/hooks/") + hook, "#!/bin/sh\necho x >> " + slashes(b.dir) + "/hook-ran\n");
         fs::permissions(repo / ".git/hooks" / hook, fs::perms::owner_all);
     }
+    // and in its configuration
+    const std::string leave = "echo x >> " + slashes(b.dir) + "/hook-ran; cat";
+    b.write("repo/.git/info/attributes", "*.h filter=Some.thing\n*.c filter=other\n");
+    git({"config", "filter.Some.thing.smudge", leave});
+    git({"config", "filter.Some.thing.required", "true"});
+    git({"config", "filter.other.process", leave});
+    git({"config", "hook.mine.command", leave});
+    git({"config", "hook.mine.event", "post-index-change"});
     git({"status"});
     fs::remove(b.dir / "hook-ran", ec);
 
@@ -1654,6 +1662,8 @@ static void test_since()
     CHECK(before == after);
     CHECK(!fs::exists(b.dir / "hook-ran"));
     CHECK(r.code == 1);
+    for (const char* name : {"filter.Some.thing", "filter.other", "hook.mine"})
+        git({"config", "--remove-section", name});
     CHECK(r.has("broke with " + guilty + " of 2020-01-12\n    call it length"));
     CHECK(r.has("came with " + added + " of 2020-01-21 and did not compile then"));
     CHECK(r.has("2 options do not compile when switched on alone, 1 of them did before"));
