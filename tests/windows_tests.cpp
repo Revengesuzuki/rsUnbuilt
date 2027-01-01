@@ -436,17 +436,27 @@ static void test_interrupted()
         }
         return true;
     };
-    auto folders = [&] { return std::distance(fs::directory_iterator(temp.dir), fs::directory_iterator()); };
+    auto folders = [&](bool right) { // ours, cl.exe leaves files there when it is stopped
+        int n = 0;
+        std::string all;
+        for (auto& e : fs::recursive_directory_iterator(temp.dir)) {
+            all += "  " + e.path().string() + "\n";
+            n += e.path().parent_path() == temp.dir && e.path().filename().string().starts_with("rsunbuilt-");
+        }
+        if ((n > 0) != right)
+            std::cerr << n << " folders\n" << all;
+        return n;
+    };
     const char* t = std::getenv("TEMP");
     const std::string old = t ? t : "";
     set_environment_variable("TEMP", temp.dir.string());
     set_environment_variable("TMP", temp.dir.string());
     PROCESS_INFORMATION child{};
     start(child);
-    CHECK(folders() == 1);
+    CHECK(folders(true) >= 1); // the copy, and that of a command that still runs
     CHECK(GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, child.dwProcessId));
     CHECK(WaitForSingleObject(child.hProcess, 20000) == WAIT_OBJECT_0);
-    CHECK(folders() == 0);
+    CHECK(folders(false) == 0);
     CHECK(!compilers());
     CHECK(!fs::exists(b.dir / "one.rsu.json"));
 
@@ -454,11 +464,13 @@ static void test_interrupted()
     TerminateProcess(child.hProcess, 9); // the job ends the compiler, the copy stays
     WaitForSingleObject(child.hProcess, 20000);
     CHECK(!compilers());
-    CHECK(folders() == 1);
+    CHECK(folders(true) >= 1); // the copy, and that of a command that still runs
     fs::create_directories(temp.dir / "rsunbuilt-abcdef"); // not ours, there is no lock file
     database(b, {"a.c"}, "", "cl");
     CHECK(b.run({"record", "--job", "one", "-p", "build"}).code == 0);
-    CHECK(folders() == 1 && fs::exists(temp.dir / "rsunbuilt-abcdef"));
+    CHECK(fs::exists(temp.dir / "rsunbuilt-abcdef"));
+    fs::remove(temp.dir / "rsunbuilt-abcdef");
+    CHECK(folders(false) == 0);
     set_environment_variable("TEMP", old);
     set_environment_variable("TMP", old);
 }
@@ -566,7 +578,7 @@ int main(int argc, char** argv)
         test_try(compiler);
         test_leaves_nothing(compiler);
     }
-#ifdef _MSC_VER // without the manifest such a name cannot be read, and record says so
+#ifdef _MSC_VER // without the manifest such a name cannot be read, see PLAN.md
     test_marks("cl", " \xc3\xbc\xc4\x9f");
 #endif
     test_planted();
